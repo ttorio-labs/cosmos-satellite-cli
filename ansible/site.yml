@@ -1,0 +1,29 @@
+---
+# The administrator part of the machine (spec machine-setup). `hangar apply` runs it on the machine itself with the tags
+# of the options that changed; the first time it runs all of them. The options come from /etc/hangar/options, read as
+# KEY=value pairs and never run.
+- name: Hangar administrator part
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    hangar_options_file: /etc/hangar/options
+    hangar_lib: "{{ playbook_dir | dirname }}"
+    hangar_dedicated: "{{ lookup('ansible.builtin.ini', 'DEDICATED_SETTINGS type=properties file=' ~ hangar_options_file ~ ' default=off') }}"
+    hangar_cable_access: "{{ lookup('ansible.builtin.ini', 'CABLE_ACCESS type=properties file=' ~ hangar_options_file ~ ' default=off') }}"
+    hangar_cable_address: "{{ lookup('ansible.builtin.ini', 'CABLE_ADDRESS type=properties file=' ~ hangar_options_file ~ ' default=') }}"
+    hangar_cable_port: "{{ lookup('ansible.builtin.ini', 'CABLE_PORT type=properties file=' ~ hangar_options_file ~ ' default=') }}"
+  roles:
+    - role: legacy_cleanup
+      tags: [cleanup]
+    - role: filevault
+      tags: [filevault]
+    - role: firewall
+      tags: [firewall]
+    - role: dedicated
+      tags: [dedicated]
+    - role: cable
+      tags: [cable]
+    - role: entry
+      tags: [entry]

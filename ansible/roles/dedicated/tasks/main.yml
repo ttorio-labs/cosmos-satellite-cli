@@ -1,0 +1,28 @@
+---
+# A machine that is only for the agents: it never sleeps, starts again after a power failure and does not index
+# its disks. Unticked, the option leaves the settings of the machine as they are.
+- name: Read the power settings
+  ansible.builtin.command: /usr/bin/pmset -g
+  register: dedicated_power
+  changed_when: false
+  check_mode: false
+
+- name: Read the indexing of Spotlight
+  ansible.builtin.command: /usr/bin/mdutil -a -s
+  register: dedicated_spotlight
+  changed_when: false
+  check_mode: false
+
+- name: Never sleep and start again after a power failure
+  ansible.builtin.command: /usr/bin/pmset -a sleep 0 disksleep 0 powernap 0 standby 0 autorestart 1
+  when:
+    - hangar_dedicated == 'on'
+    - dedicated_power.stdout is not search('(?m)^ *sleep +0( |$)') or dedicated_power.stdout is not search('(?m)^ *autorestart +1( |$)')
+  changed_when: true
+  check_mode: "{{ ansible_check_mode }}"
+
+- name: Turn the indexing of Spotlight off
+  ansible.builtin.command: /usr/bin/mdutil -a -i off
+  when: hangar_dedicated == 'on' and 'Indexing enabled' in dedicated_spotlight.stdout
+  changed_when: true
+  check_mode: "{{ ansible_check_mode }}"

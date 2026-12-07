@@ -1,0 +1,52 @@
+# The signing flow of the public repository (spec machine-setup, Versiones firmadas). This file is copied with the
+# rest of installer/ to the public repository, whose secret HANGAR_SIGNING_KEY holds the private SSH key (Clave de firma
+# in docs/compliance.md). installer.sh holds the matching public key and checks the signature with ssh-keygen -Y verify.
+# The line serves installer.sh from main and installs the latest version, so a version is signed only when its tag is
+# on the last commit of main: what the line runs and what it downloads are the same commit, and no older commit can be
+# signed and become the latest release.
+name: Sign release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the tag is on the last commit of main
+        run: |
+          [ "$(git rev-parse "$GITHUB_SHA^{commit}")" = "$(git rev-parse refs/remotes/origin/main)" ] || {
+            echo "The tag $GITHUB_REF_NAME is not on the last commit of main: nothing is signed or published." >&2
+            exit 1
+          }
+
+      - name: Package the contents of the tag
+        run: |
+          git archive --format=tar.gz --prefix=hangar-installer/ --add-virtual-file="VERSION:${GITHUB_REF_NAME}" -o "hangar-installer-${GITHUB_REF_NAME}.tar.gz" HEAD
+
+      - name: Sign the package
+        env:
+          HANGAR_SIGNING_KEY: ${{ secrets.HANGAR_SIGNING_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$HANGAR_SIGNING_KEY" > "$RUNNER_TEMP/signing-key"
+          ssh-keygen -Y sign -f "$RUNNER_TEMP/signing-key" -n hangar-installer "hangar-installer-${GITHUB_REF_NAME}.tar.gz"
+          rm -f "$RUNNER_TEMP/signing-key"
+
+      - name: Publish the package and its signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "Signed release $GITHUB_REF_NAME" \
+            "hangar-installer-${GITHUB_REF_NAME}.tar.gz" "hangar-installer-${GITHUB_REF_NAME}.tar.gz.sig"

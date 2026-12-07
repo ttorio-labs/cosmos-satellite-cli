@@ -1,0 +1,14 @@
+#!/bin/bash
+# The hangar command (spec machine-setup, Programa hangar). Without arguments it shows the options, which needs no
+# privileges. The other orders go to the program as root, through sudo, which the account of the agent does not have.
+# It tells the program nothing about where the call comes from: the program works that out from the system.
+set -euo pipefail
+readonly PROGRAM="${HANGAR_LIB:-/usr/local/libexec/hangar}/libexec/hangar.sh"
+if [ "$#" -eq 0 ]; then
+  exec "$PROGRAM" list
+fi
+# The sudo of the system, and not the first one that PATH offers; the tests use their own through HANGAR_TEST_BIN, and
+# only when this is not root.
+sudo_bin=/usr/bin/sudo
+if [ -n "${HANGAR_TEST_BIN:-}" ] && [ "$EUID" -ne 0 ]; then sudo_bin="$HANGAR_TEST_BIN/sudo"; fi
+exec "$sudo_bin" "$PROGRAM" "$@"

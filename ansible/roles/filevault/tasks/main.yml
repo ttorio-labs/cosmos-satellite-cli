@@ -1,0 +1,14 @@
+---
+# The disk is always encrypted. fdesetup enable asks for the account's password on a terminal and prints the recovery
+# key once, which Ansible cannot answer or keep, so this only reads the state and stops with the way to turn it on.
+- name: Read the state of FileVault
+  ansible.builtin.command: /usr/bin/fdesetup status
+  register: filevault_status
+  changed_when: false
+  check_mode: false
+
+- name: Require FileVault to be on
+  ansible.builtin.assert:
+    that: "'FileVault is On' in filevault_status.stdout"
+    fail_msg: "FileVault is off. Run `sudo fdesetup enable` on a terminal, write down the recovery key, and run hangar apply."
+    quiet: true

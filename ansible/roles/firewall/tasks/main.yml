@@ -1,0 +1,26 @@
+---
+# The firewall of macOS is always on, in stealth mode, letting in only signed system services.
+- name: Read the state of the firewall
+  ansible.builtin.command: /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate
+  register: firewall_state
+  changed_when: false
+  check_mode: false
+
+- name: Read the stealth mode of the firewall
+  ansible.builtin.command: /usr/libexec/ApplicationFirewall/socketfilterfw --getstealthmode
+  register: firewall_stealth
+  changed_when: false
+  check_mode: false
+
+- name: Turn the firewall on in stealth mode
+  ansible.builtin.command:
+    argv: "{{ ['/usr/libexec/ApplicationFirewall/socketfilterfw'] + item }}"
+  loop:
+    - [--setglobalstate, "on"]
+    - [--setblockall, "off"]
+    - [--setallowsigned, "on"]
+    - [--setallowsignedapp, "off"]
+    - [--setstealthmode, "on"]
+  when: "'enabled' not in firewall_state.stdout or 'is on' not in firewall_stealth.stdout"
+  changed_when: true
+  check_mode: "{{ ansible_check_mode }}"

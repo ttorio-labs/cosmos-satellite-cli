@@ -1,0 +1,22 @@
+---
+# Claude Code settings that an earlier Hangar managed in the system. They now live in each repository, so every file
+# that the earlier installation put there goes, by name; any other file of the folder stays.
+- name: Remove the managed files of an earlier Hangar
+  ansible.builtin.file:
+    path: "/Library/Application Support/ClaudeCode/{{ item }}"
+    state: absent
+  loop:
+    - managed-settings.json
+    - hangar-session-start.sh
+    - hangar-status.sh
+    - claude-session-cleanup.pl
+    - hangar-worktree.sh
+    - hangar-remote.json
+    - hangar-gate.json
+    - hangar-demo.sh
+    - hangar-reminder.md
+
+- name: Remove the folder of the demo requests of an earlier Hangar
+  ansible.builtin.file:
+    path: /private/var/hangar-demo-requests
+    state: absent
