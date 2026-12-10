@@ -1,0 +1,88 @@
+---
+# The volumes that macOS never mounts by itself (spec machine-setup): the System and Data volumes of the internal disk
+# (option isolate-internal-disk) and the volumes that the person named (option personal-volumes). libexec/isolation.sh
+# finds them by what diskutil says, and by their UUID, never by a fixed name or path; each one gets a noauto line in
+# /etc/fstab, in a block that is taken away when both options are off. The block that an earlier Hangar wrote for the
+# internal disk is taken away only when isolate-internal-disk is on, which writes its own block in its place: with the
+# option off it stays, and what it keeps unmounted stays so. A volume that is mounted when this runs stays so until the
+# Mac restarts, which cosmos check says; its indexing by Spotlight is turned off now, so that it is not indexed if it is
+# mounted again (the role dedicated turns off only the volumes that are mounted when it runs). The choice of the startup
+# disk is only checked, in cosmos check: this changes nothing of it. A failure does not stop the roles after this one.
+- name: The volumes that are not mounted by themselves
+  block:
+    - name: Read the lines of fstab for the volumes
+      ansible.builtin.command:
+        argv: ["{{ cosmos_lib }}/libexec/isolation.sh", fstab-lines]
+      environment:
+        COSMOS_ETC: "{{ cosmos_options_file | dirname }}"
+      register: disks_lines
+      changed_when: false
+      check_mode: false
+
+    - name: Look for fstab
+      ansible.builtin.stat:
+        path: /etc/fstab
+      register: disks_fstab
+
+    - name: Keep the volumes from mounting by themselves
+      ansible.builtin.blockinfile:
+        path: /etc/fstab
+        create: true
+        owner: root
+        group: wheel
+        mode: "0644"
+        marker: "# {mark} cosmos: volumes not mounted"
+        marker_begin: BEGIN
+        marker_end: END
+        block: "{{ disks_lines.stdout }}"
+      when: disks_lines.stdout | length > 0
+
+    - name: Take away the block of an earlier Hangar, which the block above replaces
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '(?ms)^# BEGIN hangar: internal disk not mounted\n.*?^# END hangar\n'
+        replace: ""
+      when:
+        - disks_fstab.stat.exists
+        - cosmos_isolate_internal_disk == 'on'
+        - disks_lines.stdout | length > 0
+
+    - name: Take the block away when no volume is left
+      ansible.builtin.blockinfile:
+        path: /etc/fstab
+        marker: "# {mark} cosmos: volumes not mounted"
+        marker_begin: BEGIN
+        marker_end: END
+        state: absent
+      when: disks_lines.stdout | length == 0 and disks_fstab.stat.exists
+
+    - name: Read the volumes that are mounted now
+      ansible.builtin.command:
+        argv: ["{{ cosmos_lib }}/libexec/isolation.sh", mounted]
+      environment:
+        COSMOS_ETC: "{{ cosmos_options_file | dirname }}"
+      register: disks_mounted
+      changed_when: false
+      check_mode: false
+
+    - name: Read the indexing of Spotlight on them
+      ansible.builtin.command:
+        argv: [/usr/bin/mdutil, -s, "{{ item }}"]
+      loop: "{{ disks_mounted.stdout_lines }}"
+      register: disks_spotlight
+      changed_when: false
+      check_mode: false
+
+    - name: Turn the indexing of Spotlight off on them
+      ansible.builtin.command:
+        argv: [/usr/bin/mdutil, -i, "off", "{{ item.item }}"]
+      loop: "{{ disks_spotlight.results }}"
+      when: "'Indexing enabled' in item.stdout"
+      changed_when: true
+      # A volume that is mounted read-only keeps its state: it is not a reason to stop.
+      failed_when: false
+      check_mode: "{{ ansible_check_mode }}"
+  rescue:
+    - name: Note that the volumes failed
+      ansible.builtin.set_fact:
+        disks_failed: ['the volumes']

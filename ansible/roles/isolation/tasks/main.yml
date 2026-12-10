@@ -1,0 +1,58 @@
+---
+# The agents' account and the administrators' accounts (spec machine-setup). libexec/isolation.sh reads the machine and
+# says what is missing, one line per change; this makes them: the agents' account out of FileVault, Remote Login and
+# Screen Sharing only for the administrators (their access groups exist, hold the administrators and not the agents'
+# account), and the home folders of both closed to the other accounts. It runs before the role of the cable, which turns
+# Remote Login on, so that the door is never open to every account. No name of an account is written here: the agents'
+# account is the option agent-account, and the administrators are the members of the admin group. A group is made with
+# its members in one step (isolation.sh group-make), and never left empty. When a measure fails, the roles after this one
+# still run, the cable's Remote Login stays off until its group is fit, and the play ends with the failure said.
+- name: The isolation of the accounts
+  block:
+    - name: Read what the isolation of the accounts still needs
+      ansible.builtin.command:
+        argv: ["{{ cosmos_lib }}/libexec/isolation.sh", plan]
+      environment:
+        COSMOS_ETC: "{{ cosmos_options_file | dirname }}"
+      register: isolation_plan
+      changed_when: false
+      check_mode: false
+
+    - name: Take the agents' account out of FileVault
+      ansible.builtin.command:
+        argv: [/usr/bin/fdesetup, remove, -user, "{{ item.split(' ')[1] }}"]
+      loop: "{{ isolation_plan.stdout_lines | select('match', '^filevault-remove ') | list }}"
+      changed_when: true
+      check_mode: "{{ ansible_check_mode }}"
+
+    - name: Make the access groups of Remote Login and Screen Sharing, with the administrators in them
+      ansible.builtin.command:
+        argv: "{{ [cosmos_lib ~ '/libexec/isolation.sh', 'group-make'] + item.split(' ')[1:] }}"
+      loop: "{{ isolation_plan.stdout_lines | select('match', '^group-create ') | list }}"
+      changed_when: true
+      check_mode: "{{ ansible_check_mode }}"
+
+    - name: Let the administrators into the access groups
+      ansible.builtin.command:
+        argv: [/usr/sbin/dseditgroup, -o, edit, -a, "{{ item.split(' ')[2] }}", -t, user, "{{ item.split(' ')[1] }}"]
+      loop: "{{ isolation_plan.stdout_lines | select('match', '^group-add ') | list }}"
+      changed_when: true
+      check_mode: "{{ ansible_check_mode }}"
+
+    - name: Take the agents' account out of the access groups
+      ansible.builtin.command:
+        argv: [/usr/sbin/dseditgroup, -o, edit, -d, "{{ item.split(' ')[2] }}", -t, user, "{{ item.split(' ')[1] }}"]
+      loop: "{{ isolation_plan.stdout_lines | select('match', '^group-remove ') | list }}"
+      changed_when: true
+      check_mode: "{{ ansible_check_mode }}"
+
+    - name: Close the home folders
+      ansible.builtin.file:
+        path: "{{ item.split(' ', 1)[1] }}"
+        state: directory
+        mode: "0700"
+      loop: "{{ isolation_plan.stdout_lines | select('match', '^home ') | list }}"
+  rescue:
+    - name: Note that the isolation of the accounts failed
+      ansible.builtin.set_fact:
+        isolation_failed: ['the accounts']

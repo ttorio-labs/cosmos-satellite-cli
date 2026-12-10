@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.cosmos.preview-tunnel</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{ previews_bin }}/cloudflared</string>
+    <string>tunnel</string>
+    <string>--no-autoupdate</string>
+    <string>--management-diagnostics=false</string>
+    <string>run</string>
+    <string>--token-file</string><string>{{ previews_etc }}/tunnel-token</string>
+  </array>
+  <key>UserName</key><string>{{ previews_account }}</string>
+  <key>GroupName</key><string>{{ previews_account }}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key><string>{{ previews_home }}</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>{{ previews_home }}/tunnel.log</string>
+</dict>
+</plist>

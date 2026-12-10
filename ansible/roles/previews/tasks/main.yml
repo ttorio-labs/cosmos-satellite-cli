@@ -1,0 +1,415 @@
+---
+# The entry and the Internet gate of the previews (spec preview-gate): a service account without shell runs, from
+# launchd, a pinned Caddy that leads the ports 8080-8179 to the views of the agent's account and, with the tunnel, a
+# pinned cloudflared that brings Internet to 127.0.0.1:8443. With PREVIEW_HTTPS=on the entry serves its ports over
+# HTTPS with the authority of this Mac. PREVIEWS=off, PREVIEW_TUNNEL=off or PREVIEW_HTTPS=off removes what they put.
+- name: Decide what the previews need
+  ansible.builtin.set_fact:
+    previews_on: "{{ cosmos_previews == 'on' }}"
+    previews_tunnel: "{{ cosmos_previews == 'on' and cosmos_preview_tunnel == 'on' }}"
+    previews_https: "{{ cosmos_previews == 'on' and cosmos_preview_https == 'on' }}"
+
+- name: Decide which programs the previews need
+  ansible.builtin.set_fact:
+    previews_programs: "{{ previews_all_programs | selectattr('needed') | list }}"
+  vars:
+    previews_all_programs:
+      - name: caddy
+        url: "{{ previews_caddy_url }}"
+        archive_sha256: "{{ previews_caddy_archive_sha256 }}"
+        sha256: "{{ previews_caddy_sha256 }}"
+        needed: "{{ previews_on }}"
+      - name: cloudflared
+        url: "{{ previews_cloudflared_url }}"
+        archive_sha256: "{{ previews_cloudflared_archive_sha256 }}"
+        sha256: "{{ previews_cloudflared_sha256 }}"
+        needed: "{{ previews_tunnel }}"
+
+# Removal: first the tunnel, which leads to the entry, then the entry.
+- name: Read the launchd jobs of the previews
+  ansible.builtin.stat:
+    path: "/Library/LaunchDaemons/com.cosmos.preview-{{ item }}.plist"
+  loop: [tunnel, entry]
+  register: previews_jobs
+
+- name: Stop the launchd jobs that are no longer wanted
+  community.general.launchd:
+    name: "com.cosmos.preview-{{ item.item }}"
+    state: unloaded
+  loop: "{{ previews_jobs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists and not (previews_tunnel if item.item == 'tunnel' else previews_on)
+
+- name: Remove what the tunnel put
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /Library/LaunchDaemons/com.cosmos.preview-tunnel.plist
+    - "{{ previews_bin }}/cloudflared"
+    - "{{ previews_etc }}/tunnel-token"
+    - "{{ previews_etc }}/password"
+  when: not previews_tunnel
+
+- name: Read the entry binary before removing it
+  ansible.builtin.stat:
+    path: "{{ previews_bin }}/caddy"
+    get_checksum: false
+  register: previews_old_entry
+  when: not previews_on
+
+- name: Take the entry out of the firewall of macOS
+  ansible.builtin.command:
+    argv: [/usr/libexec/ApplicationFirewall/socketfilterfw, --remove, "{{ previews_bin }}/caddy"]
+  register: previews_unlisted
+  when: not previews_on and previews_old_entry.stat.exists
+  # Only a failed exit fails; what the firewall answers for a program it does not list is seen on a Mac (task 5.6).
+  changed_when: true
+  failed_when: previews_unlisted.rc != 0
+  check_mode: "{{ ansible_check_mode }}"
+
+- name: Remove what the entry put
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /Library/LaunchDaemons/com.cosmos.preview-entry.plist
+    - "{{ previews_bin }}"
+    - "{{ previews_etc }}"
+    - "{{ previews_authority }}"
+    - "{{ previews_authority }}.new"
+    - "{{ previews_home }}"
+  when: not previews_on
+
+- name: Remove the service account
+  ansible.builtin.user:
+    name: "{{ previews_account }}"
+    state: absent
+  when: not previews_on
+
+- name: Remove the group of the service account
+  ansible.builtin.group:
+    name: "{{ previews_account }}"
+    state: absent
+  when: not previews_on
+
+# Installation.
+- name: Create the group of the service account
+  ansible.builtin.group:
+    name: "{{ previews_account }}"
+    system: true
+  when: previews_on
+
+- name: Create the service account, without shell
+  ansible.builtin.user:
+    name: "{{ previews_account }}"
+    group: "{{ previews_account }}"
+    system: true
+    hidden: true
+    shell: /usr/bin/false
+    home: "{{ previews_home }}"
+    create_home: false
+  when: previews_on
+
+# Like the service accounts of macOS, a password that no login accepts.
+- name: Read the password of the service account
+  ansible.builtin.command:
+    argv: [/usr/bin/dscl, ., -read, "/Users/{{ previews_account }}", Password]
+  register: previews_account_password
+  when: previews_on
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Close the password of the service account
+  ansible.builtin.command:
+    argv: [/usr/bin/dscl, ., -create, "/Users/{{ previews_account }}", Password, "*"]
+  when: "previews_on and previews_account_password.stdout | trim != 'Password: *'"
+  changed_when: true
+  check_mode: "{{ ansible_check_mode }}"
+
+- name: Create the folders of the previews
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ previews_bin }}", owner: root, group: wheel, mode: "0755" }
+    - { path: "{{ previews_etc }}", owner: root, group: "{{ previews_account }}", mode: "0750" }
+    - { path: "{{ previews_home }}", owner: "{{ previews_account }}", group: "{{ previews_account }}", mode: "0700" }
+  loop_control:
+    label: "{{ item.path }}"
+  when: previews_on
+
+- name: Read the installed programs
+  ansible.builtin.stat:
+    path: "{{ previews_bin }}/{{ item.name }}"
+    checksum_algorithm: sha256
+  loop: "{{ previews_programs }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: previews_installed
+
+# A program is downloaded when it is missing or its binary does not have the pinned sum.
+- name: Decide which programs to download
+  ansible.builtin.set_fact:
+    previews_downloads: >-
+      {%- set wanted = [] -%}
+      {%- for found in previews_installed.results -%}
+      {%- if found.stat.checksum | default('') != found.item.sha256 -%}
+      {%- set _ = wanted.append(found.item) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ wanted }}
+
+- name: Make a folder for the downloads
+  ansible.builtin.tempfile:
+    state: directory
+    suffix: .cosmos-preview
+  register: previews_download_dir
+  when: previews_downloads | length > 0 and not ansible_check_mode
+
+# get_url checks the SHA-256 of the archive and refuses another one; the binary inside is checked again below.
+- name: Download the pinned programs
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "{{ previews_download_dir.path }}/{{ item.name }}.tgz"
+    checksum: "sha256:{{ item.archive_sha256 }}"
+    mode: "0600"
+  loop: "{{ previews_downloads }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode
+
+- name: Make a folder for each archive
+  ansible.builtin.file:
+    path: "{{ previews_download_dir.path }}/{{ item.name }}"
+    state: directory
+    mode: "0700"
+  loop: "{{ previews_downloads }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode
+
+- name: Open the archives
+  ansible.builtin.unarchive:
+    src: "{{ previews_download_dir.path }}/{{ item.name }}.tgz"
+    dest: "{{ previews_download_dir.path }}/{{ item.name }}"
+    remote_src: true
+    include: ["{{ item.name }}"]
+  loop: "{{ previews_downloads }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode
+
+- name: Read the downloaded programs
+  ansible.builtin.stat:
+    path: "{{ previews_download_dir.path }}/{{ item.name }}/{{ item.name }}"
+    checksum_algorithm: sha256
+  loop: "{{ previews_downloads }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: previews_downloaded
+  when: not ansible_check_mode
+
+- name: Refuse a program with another sum
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.checksum == item.item.sha256
+    fail_msg: "{{ item.item.name }} does not have the SHA-256 written in the package: nothing installed."
+    quiet: true
+  loop: "{{ previews_downloaded.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: not ansible_check_mode
+
+- name: Install the programs
+  ansible.builtin.copy:
+    src: "{{ previews_download_dir.path }}/{{ item.name }}/{{ item.name }}"
+    dest: "{{ previews_bin }}/{{ item.name }}"
+    remote_src: true
+    owner: root
+    group: wheel
+    mode: "0755"
+  loop: "{{ previews_downloads }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: previews_new_programs
+  when: not ansible_check_mode
+
+- name: Remove the folder of the downloads
+  ansible.builtin.file:
+    path: "{{ previews_download_dir.path }}"
+    state: absent
+  when: previews_download_dir.path is defined
+
+# Until `cosmos preview password` runs, the gate keeps the hash of a long random password that nobody knows: it asks for
+# a password that does not exist, and so it is closed. Caddy reads the password from its standard input.
+- name: Read the password of the gate
+  ansible.builtin.stat:
+    path: "{{ previews_etc }}/password"
+    get_checksum: false
+  register: previews_password
+  when: previews_tunnel
+
+- name: Hash a password that nobody knows
+  ansible.builtin.command:
+    argv: ["{{ previews_bin }}/caddy", hash-password]
+    stdin: "{{ lookup('ansible.builtin.password', '/dev/null', length=40) }}"
+  register: previews_placeholder
+  when: previews_tunnel and not previews_password.stat.exists
+  changed_when: false
+  check_mode: "{{ ansible_check_mode }}"
+  no_log: true
+
+- name: Keep the closed password of the gate
+  ansible.builtin.copy:
+    content: "cosmos {{ previews_placeholder.stdout }}\n"
+    dest: "{{ previews_etc }}/password"
+    owner: root
+    group: "{{ previews_account }}"
+    mode: "0640"
+    force: false
+  register: previews_closed
+  when: previews_tunnel and not previews_password.stat.exists and not ansible_check_mode
+  no_log: true
+
+# The authority of this Mac (spec preview-gate, Autoridad de las vistas de cada Mac): made once, checked by the script
+# that makes it, and never made again while its four files are there, which is what the script looks at too: half an
+# authority is none, and a whole new one takes its place. A test run makes none.
+- name: Read the authority of the previews
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ previews_authority }}/names"
+    - "{{ previews_authority }}/root.crt"
+    - "{{ previews_authority_secret }}/intermediate.crt"
+    - "{{ previews_authority_secret }}/intermediate.key"
+  register: previews_authority_files
+
+- name: Decide whether an authority is made
+  ansible.builtin.set_fact:
+    previews_new_authority: "{{ previews_https
+      and previews_authority_files.results | rejectattr('stat.exists') | list | length > 0 }}"
+
+- name: Make the authority of the previews
+  ansible.builtin.command:
+    argv: ["{{ cosmos_lib }}/libexec/authority.sh", make]
+  when: previews_new_authority
+  changed_when: true
+  check_mode: "{{ ansible_check_mode }}"
+
+# No certificate signed by an earlier authority is served by the entry of a new one.
+- name: Remove the certificates of an earlier authority
+  ansible.builtin.file:
+    path: "{{ previews_certificates }}"
+    state: absent
+  when: previews_new_authority
+
+# In a test run before the authority is made its names are not known yet, so the configuration is left alone.
+- name: Read the names of the authority
+  ansible.builtin.slurp:
+    src: "{{ previews_authority }}/names"
+  register: previews_names_file
+  when: previews_https and not (ansible_check_mode and previews_new_authority)
+
+- name: Decide the names that the entry answers to
+  ansible.builtin.set_fact:
+    previews_names: "{{ (previews_names_file.content | default('') | b64decode).split() }}"
+
+- name: Write the configuration of the entry
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ previews_etc }}/Caddyfile"
+    owner: root
+    group: "{{ previews_account }}"
+    mode: "0640"
+    validate: "{{ previews_bin }}/caddy validate --adapter caddyfile --config %s"
+  register: previews_config
+  when: previews_on and not (ansible_check_mode and previews_new_authority)
+
+- name: Install the launchd jobs of the previews
+  ansible.builtin.template:
+    src: "com.cosmos.preview-{{ item }}.plist.j2"
+    dest: "/Library/LaunchDaemons/com.cosmos.preview-{{ item }}.plist"
+    owner: root
+    group: wheel
+    mode: "0644"
+  loop: "{{ ['entry', 'tunnel'] if previews_tunnel else ['entry'] if previews_on else [] }}"
+  register: previews_plists
+
+- name: Read the credential of the tunnel
+  ansible.builtin.stat:
+    path: "{{ previews_etc }}/tunnel-token"
+    get_checksum: false
+  register: previews_token
+  when: previews_tunnel
+
+# A new authority starts the entry again even when its configuration reads the same: the one that runs holds the
+# intermediate and the certificates of the earlier one.
+- name: Decide which jobs start again
+  ansible.builtin.set_fact:
+    previews_restart: "{{ (previews_new_programs.results | default([]) | selectattr('changed')
+      | map(attribute='item.name') | list) + (['caddy'] if previews_config is changed or previews_closed is changed
+      or previews_new_authority else []) }}"
+
+# The tunnel starts only once `cosmos preview token` has kept its credential; that order loads it. In a test run a job
+# whose plist is not written yet cannot be read by launchd, so it is left alone: its template already says it changes.
+- name: Start the launchd jobs of the previews
+  community.general.launchd:
+    name: "com.cosmos.preview-{{ item.item }}"
+    state: "{{ 'reloaded' if item.changed else 'restarted' if previews_job_program[item.item] in previews_restart
+      else 'started' }}"
+  vars:
+    previews_job_program: { entry: caddy, tunnel: cloudflared }
+  loop: "{{ previews_plists.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: (item.item == 'entry' or previews_token.stat.exists) and not (ansible_check_mode and item.changed)
+
+# Without HTTPS the entry, which by now runs with the configuration that has none, needs nothing of the authority:
+# it goes, with the certificates that the entry kept and with what a run of the script that was cut short left.
+- name: Remove the authority of the previews
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ previews_authority_secret }}"
+    - "{{ previews_authority_secret }}.new"
+    - "{{ previews_authority }}"
+    - "{{ previews_authority }}.new"
+    - "{{ previews_certificates }}"
+  when: previews_on and not previews_https
+
+# The firewall of macOS lets in only signed programs: the entry, of root, is let in by name, and nothing else.
+- name: Read whether the firewall lets the entry in
+  ansible.builtin.command:
+    argv: [/usr/libexec/ApplicationFirewall/socketfilterfw, --getappblocked, "{{ previews_bin }}/caddy"]
+  register: previews_firewall
+  when: previews_on
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Let the entry in through the firewall
+  ansible.builtin.command:
+    argv: "{{ ['/usr/libexec/ApplicationFirewall/socketfilterfw'] + item + [previews_bin ~ '/caddy'] }}"
+  loop:
+    - [--add]
+    - [--unblockapp]
+  when: previews_on and ('permitted' not in previews_firewall.stdout or previews_new_programs is changed)
+  changed_when: true
+  check_mode: "{{ ansible_check_mode }}"
+
+# The cable rule opens 8080-8179 only with the previews on: the rules are computed again now.
+- name: Compute and load the entry rules for the previews
+  ansible.builtin.command:
+    argv: ["{{ cosmos_lib }}/libexec/network-entry.sh", "--wait"]
+  register: previews_rules
+  changed_when: "'entry rules changed' in (previews_rules.stdout ~ previews_rules.stderr)"
+  check_mode: "{{ ansible_check_mode }}"

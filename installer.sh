@@ -6,19 +6,19 @@
 # It asks GitHub which version is the latest, and downloads uv, which it checks against a SHA-256 written here, and
 # the signed package of that version, and checks the signature with ssh-keygen -Y verify before it unpacks anything.
 # Nothing is installed until all the downloads and checks pass. In an administrator account it installs the program,
-# a Python and Ansible with uv, and runs hangar apply; in any account it can install the part of the agent: mise,
-# Claude Code and the guide hangar-agent.md.
+# a Python and Ansible with uv, and runs cosmos apply; in any account it can install the part of the agent: mise,
+# Claude Code and the guide cosmos-agent.md.
 # --check installs nothing on the Mac: it unpacks the package in a temporary folder of root, runs Ansible in test mode
 # from there, with its own files there too, and writes nothing outside it; in a standard account it has no effect.
 # This file reaches the Mac over TLS from GitHub, without a signature of its own.
 set -euo pipefail
 # Whatever runs as root from here (through sudo, which looks the command up in this PATH) comes from the system's
-# folders, and not from one of the person's; the tests put their fake commands first through HANGAR_TEST_BIN.
-export PATH="${HANGAR_TEST_BIN:+$HANGAR_TEST_BIN:}/usr/bin:/bin:/usr/sbin:/sbin"
+# folders, and not from one of the person's; the tests put their fake commands first through COSMOS_TEST_BIN.
+export PATH="${COSMOS_TEST_BIN:+$COSMOS_TEST_BIN:}/usr/bin:/bin:/usr/sbin:/sbin"
 
 # The public repository that publishes the versions, as owner/name, which the user chose when they created it: this is
 # the only place where installer.sh names it (the line above carries it too).
-readonly HANGAR_REPO="ttorio-labs/cosmos-satellite-cli"
+readonly COSMOS_REPO="ttorio-labs/cosmos-satellite-cli"
 # The public half of the key that signs every version in the workflow of that repository.
 readonly SIGNING_KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIZts+UPyEDBo7XbgGTdWUzjg80NLg6VVXUdqsteac5P"
 # uv, whose SHA-256 is the one that astral-sh publishes in uv-aarch64-apple-darwin.tar.gz.sha256 of that release.
@@ -30,18 +30,18 @@ readonly MISE_VERSION="2026.11.15"
 readonly MISE_SHA256="67b3b4ed4cbef2b67f077ca2f418886bc0ede86c88dcd606d8a7c3c908046b1a"
 readonly MISE_URL="https://github.com/jdx/mise/releases/download/v$MISE_VERSION/mise-v$MISE_VERSION-macos-arm64.tar.gz"
 readonly CLAUDE_INSTALLER_URL="https://claude.ai/install.sh"
-readonly LIB="/usr/local/libexec/hangar"
-readonly COMMAND_LINK="/usr/local/bin/hangar"
-readonly ETC="${HANGAR_ETC:-/etc/hangar}"
-readonly STATE="${HANGAR_STATE:-/var/db/hangar}"
+readonly LIB="/usr/local/libexec/cosmos"
+readonly COMMAND_LINK="/usr/local/bin/cosmos"
+readonly ETC="${COSMOS_ETC:-/etc/cosmos}"
+readonly STATE="${COSMOS_STATE:-/var/db/cosmos}"
 # The questions go to the terminal, because the script itself comes in through the pipe.
-readonly TTY_FILE="${HANGAR_TTY:-/dev/tty}"
+readonly TTY_FILE="${COSMOS_TTY:-/dev/tty}"
 VERSION="" CHECK=no ADMIN=no AGENT=no TYPE=mixed WORK="" ROOT_WORK=""
 
 say() { printf '%s\n' "$*"; }
 
 die() {
-  printf 'hangar installer: %s\n' "$*" >&2
+  printf 'cosmos installer: %s\n' "$*" >&2
   exit 1
 }
 
@@ -74,12 +74,12 @@ parse_args() {
 # it: the only host is github.com, the one that the downloads already use. A repository without releases redirects
 # elsewhere.
 find_latest() {
-  local url tag prefix="https://github.com/$HANGAR_REPO/releases/tag/"
+  local url tag prefix="https://github.com/$COSMOS_REPO/releases/tag/"
   url="$(curl -fsS --proto '=https' --proto-redir '=https' --max-time 60 -o /dev/null -w '%{redirect_url}' \
-    "https://github.com/$HANGAR_REPO/releases/latest")" || die "GitHub could not be asked for the latest version"
+    "https://github.com/$COSMOS_REPO/releases/latest")" || die "GitHub could not be asked for the latest version"
   tag="${url#"$prefix"}"
   if [ "$tag" = "$url" ] || ! valid_version "$tag"; then
-    die "GitHub names no published version vX.Y.Z of $HANGAR_REPO: nothing was installed"
+    die "GitHub names no published version vX.Y.Z of $COSMOS_REPO: nothing was installed"
   fi
   VERSION="$tag"
   say "The latest version is $VERSION."
@@ -149,7 +149,7 @@ check_sum() {
 }
 
 download_all() {
-  local base="https://github.com/$HANGAR_REPO/releases/download/$VERSION"
+  local base="https://github.com/$COSMOS_REPO/releases/download/$VERSION"
   if [ "$ADMIN" = yes ]; then
     fetch uv "$UV_URL" "$WORK/uv.tar.gz"
     check_sum "$WORK/uv.tar.gz" "$UV_SHA256" uv
@@ -178,7 +178,7 @@ verify_package() {
 }
 
 apply() {
-  sudo "$LIB/libexec/hangar.sh" apply
+  sudo "$LIB/libexec/cosmos.sh" apply
 }
 
 # What root unpacks is a copy that only root can change, in a folder that root made, and it is checked there again with
@@ -215,10 +215,10 @@ check_admin() {
     --project "$root/lib"
   if [ ! -e "$ETC/options" ]; then
     etc="$root/etc"
-    sudo env HANGAR_ETC="$etc" HANGAR_LIB="$root/lib" "$root/lib/libexec/hangar.sh" init "$TYPE"
+    sudo env COSMOS_ETC="$etc" COSMOS_LIB="$root/lib" "$root/lib/libexec/cosmos.sh" init "$TYPE"
   fi
-  sudo env HANGAR_ETC="$etc" HANGAR_LIB="$root/lib" ANSIBLE_HOME="$root/ansible" \
-    ANSIBLE_LOCAL_TEMP="$root/ansible/tmp" "$root/lib/libexec/hangar.sh" apply --check
+  sudo env COSMOS_ETC="$etc" COSMOS_LIB="$root/lib" ANSIBLE_HOME="$root/ansible" \
+    ANSIBLE_LOCAL_TEMP="$root/ansible/tmp" "$root/lib/libexec/cosmos.sh" apply --check
 }
 
 install_admin() {
@@ -232,12 +232,12 @@ install_admin() {
   sudo cp -R "$root/lib/." "$LIB/"
   sudo install -m 755 "$root/uv/uv-aarch64-apple-darwin/uv" "$LIB/uv"
   sudo chown -R root:wheel "$LIB"
-  sudo install -m 755 "$LIB/bin/hangar" "$COMMAND_LINK"
+  sudo install -m 755 "$LIB/bin/cosmos" "$COMMAND_LINK"
   # The Python and the environment of Ansible live in the folder of the installer: neither the Python of the system
   # nor Homebrew is touched.
   sudo env UV_PYTHON_INSTALL_DIR="$LIB/python" UV_PROJECT_ENVIRONMENT="$LIB/venv" UV_CACHE_DIR="$LIB/cache" \
     UV_PYTHON_PREFERENCE=only-managed UV_NO_CONFIG=1 "$LIB/uv" sync --frozen --no-dev --project "$LIB"
-  sudo "$LIB/libexec/hangar.sh" init "$TYPE"
+  sudo "$LIB/libexec/cosmos.sh" init "$TYPE"
   apply
   say_confirm
 }
@@ -250,16 +250,16 @@ say_confirm() {
   # state is not known, which is not the same as a countdown that ended.
   if ! sudo -p 'Password to read the countdown: ' -v; then
     say ''
-    say 'sudo failed, so the countdown cannot be read from here. If it has not ended, run: sudo hangar confirm'
-    say 'If that says that nothing is waiting, the machine was put back: run sudo hangar apply again.'
+    say 'sudo failed, so the countdown cannot be read from here. If it has not ended, run: sudo cosmos confirm'
+    say 'If that says that nothing is waiting, the machine was put back: run sudo cosmos apply again.'
   elif sudo test -d "$STATE/pending"; then
     deadline="$(sudo cat "$STATE/pending/deadline" 2>/dev/null)" || deadline=""
     say ''
-    say "TO KEEP THE ENTRY RULES, RUN THIS BEFORE ${deadline:-5 minutes from now}:  sudo hangar confirm"
+    say "TO KEEP THE ENTRY RULES, RUN THIS BEFORE ${deadline:-5 minutes from now}:  sudo cosmos confirm"
     say 'If it is not confirmed, Hangar puts the machine back as it was before this installation.'
   elif ! sudo test -e "$STATE/applied-options"; then
     say ''
-    say 'THE COUNTDOWN ENDED: the machine was put back as it was and nothing was applied. Run hangar apply again.'
+    say 'THE COUNTDOWN ENDED: the machine was put back as it was and nothing was applied. Run cosmos apply again.'
   fi
 }
 
@@ -270,8 +270,8 @@ install_agent() {
   tar -xzf "$WORK/mise.tar.gz" -C "$WORK/mise"
   install -m 755 "$WORK/mise/mise/bin/mise" "$bin/mise"
   bash "$WORK/claude-install.sh"
-  install -m 644 "$WORK/package/hangar-agent.md" "$HOME/hangar-agent.md"
-  say "Open Claude Code in this account and ask it to follow $HOME/hangar-agent.md."
+  install -m 644 "$WORK/package/cosmos-agent.md" "$HOME/cosmos-agent.md"
+  say "Open Claude Code in this account and ask it to follow $HOME/cosmos-agent.md."
 }
 
 main() {

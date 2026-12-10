@@ -1,0 +1,216 @@
+---
+# The client of Managed Nebula (spec private-network, Cliente de Managed Nebula). With NEBULA=on a pinned dnclient is
+# downloaded, checked (its SHA-256, twice, and the Apple team that signs it) and left in the program's folder, of root,
+# as a service of the system that the client itself installs. NEBULA=off removes what this role put and only that: a
+# Nebula that a person installed by hand is not touched. Enrolling the Mac is `cosmos nebula enroll`, never this role.
+- name: Decide what Nebula needs
+  ansible.builtin.set_fact:
+    nebula_on: "{{ cosmos_nebula == 'on' }}"
+    nebula_program: "{{ nebula_bin }}/dnclient"
+
+- name: Read the installed client
+  ansible.builtin.stat:
+    path: "{{ nebula_program }}"
+    checksum_algorithm: sha256
+  register: nebula_installed
+
+- name: Read the service of the client
+  ansible.builtin.stat:
+    path: "{{ nebula_service_plist }}"
+    get_checksum: false
+  register: nebula_service
+
+# The client is downloaded when it is missing or does not have the pinned sum; one with another sum makes room for the
+# pinned one, and with Nebula off the one that this role put goes away.
+- name: Decide what changes
+  ansible.builtin.set_fact:
+    nebula_download: "{{ nebula_on and nebula_installed.stat.checksum | default('') != nebula_client_sha256 }}"
+    nebula_replace: "{{ nebula_on and nebula_installed.stat.exists }}"
+    nebula_remove: "{{ not nebula_on and nebula_installed.stat.exists }}"
+
+# Removal, as the documentation of the client says: stop, uninstall, and then its files. The enrollment goes with
+# /etc/defined; the Mac stays listed in the panel of Managed Nebula until the user deletes it there.
+- name: Stop the service of the client that goes away
+  ansible.builtin.command:
+    argv: ["{{ nebula_program }}", stop]
+  when: nebula_remove
+  changed_when: true
+  # A service that was already stopped is no failure: uninstall, below, is what must work.
+  failed_when: false
+  check_mode: "{{ ansible_check_mode }}"
+
+# The order is given whether or not the service is where this role looks for it, so that a service that the client put
+# somewhere else can go away too. One that is seen must go; with none in sight there may be none, and that is no
+# failure: a service kept somewhere else whose uninstall failed would stay behind, and docs/compliance.md says so.
+- name: Uninstall the service of the client that goes away
+  ansible.builtin.command:
+    argv: ["{{ nebula_program }}", uninstall]
+  register: nebula_uninstalled
+  when: nebula_remove
+  changed_when: true
+  failed_when: (nebula_uninstalled.rc | default(0)) != 0 and nebula_service.stat.exists
+  check_mode: "{{ ansible_check_mode }}"
+
+- name: Take the client out of the firewall of macOS
+  ansible.builtin.command:
+    argv: [/usr/libexec/ApplicationFirewall/socketfilterfw, --remove, "{{ nebula_program }}"]
+  when: nebula_remove
+  changed_when: true
+  check_mode: "{{ ansible_check_mode }}"
+
+- name: Read the logs of the client
+  ansible.builtin.find:
+    paths: ["{{ nebula_log_dir }}"]
+    patterns: ["{{ nebula_log_pattern }}"]
+  register: nebula_logs
+  when: nebula_remove
+
+# The program goes last: while it is there, a removal that failed half way is tried again whole.
+- name: Remove what the client put
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ [nebula_etc] + (nebula_logs.files | default([]) | map(attribute='path') | list) + [nebula_bin] }}"
+  when: nebula_remove
+
+# Installation. Nothing is installed, stopped or replaced until the download has the pinned sum and signature.
+- name: Download, check and install the pinned client
+  when: nebula_download and not ansible_check_mode
+  block:
+    - name: Make a folder for the download
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .cosmos-nebula
+      register: nebula_download_dir
+
+    # get_url checks the SHA-256 and refuses another one; the file is read again below.
+    - name: Download the pinned client
+      ansible.builtin.get_url:
+        url: "{{ nebula_client_url }}"
+        dest: "{{ nebula_download_dir.path }}/dnclient"
+        checksum: "sha256:{{ nebula_client_sha256 }}"
+        mode: "0600"
+
+    - name: Read the downloaded client
+      ansible.builtin.stat:
+        path: "{{ nebula_download_dir.path }}/dnclient"
+        checksum_algorithm: sha256
+      register: nebula_downloaded
+
+    - name: Refuse a client with another sum
+      ansible.builtin.assert:
+        that:
+          - nebula_downloaded.stat.exists
+          - nebula_downloaded.stat.checksum == nebula_client_sha256
+        fail_msg: "dnclient does not have the SHA-256 written in the package: nothing installed."
+        quiet: true
+
+    - name: Read who signs the downloaded client
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/codesign
+          - --verify
+          - --strict
+          - -R
+          - "={{ nebula_client_signature }}"
+          - "{{ nebula_download_dir.path }}/dnclient"
+      register: nebula_signature
+      changed_when: false
+      failed_when: false
+      check_mode: "{{ ansible_check_mode }}"
+
+    - name: Refuse a client that another team signs
+      ansible.builtin.assert:
+        that:
+          - nebula_signature.rc == 0
+        fail_msg: "dnclient is not signed by the Apple team written in the package: nothing installed."
+        quiet: true
+
+    # A newer pinned version, as the documentation of the client says: stop, uninstall, replace, install, start. The
+    # folder /etc/defined, where the enrollment lives, is not touched.
+    - name: Stop the service of the client that is replaced
+      ansible.builtin.command:
+        argv: ["{{ nebula_program }}", stop]
+      when: nebula_replace
+      changed_when: true
+      failed_when: false
+      check_mode: "{{ ansible_check_mode }}"
+
+    - name: Uninstall the service of the client that is replaced
+      ansible.builtin.command:
+        argv: ["{{ nebula_program }}", uninstall]
+      register: nebula_replaced
+      when: nebula_replace
+      changed_when: true
+      failed_when: (nebula_replaced.rc | default(0)) != 0 and nebula_service.stat.exists
+      check_mode: "{{ ansible_check_mode }}"
+
+    - name: Create the folder of the client
+      ansible.builtin.file:
+        path: "{{ nebula_bin }}"
+        state: directory
+        owner: root
+        group: wheel
+        mode: "0755"
+
+    - name: Install the client
+      ansible.builtin.copy:
+        src: "{{ nebula_download_dir.path }}/dnclient"
+        dest: "{{ nebula_program }}"
+        remote_src: true
+        owner: root
+        group: wheel
+        mode: "0755"
+      register: nebula_new
+  always:
+    - name: Remove the folder of the download
+      ansible.builtin.file:
+        path: "{{ nebula_download_dir.path }}"
+        state: absent
+      when: nebula_download_dir.path is defined
+
+- name: Read the service of the client again
+  ansible.builtin.stat:
+    path: "{{ nebula_service_plist }}"
+    get_checksum: false
+  register: nebula_service_now
+  when: nebula_on
+
+# The client installs its own launchd job, of root, which starts with the Mac and runs the program from where it is. A
+# client that is already installed with the pinned sum is neither installed again nor started again.
+- name: Install and start the service of the client
+  ansible.builtin.command:
+    argv: ["{{ nebula_program }}", "{{ item }}"]
+  loop: [install, start]
+  when: nebula_on and (nebula_new is changed or not nebula_service_now.stat.exists)
+  changed_when: true
+  check_mode: "{{ ansible_check_mode }}"
+
+# The firewall of macOS lets in only signed programs of the system: the client, of root, is let in by name. pf still
+# decides on each network, and the door of Nebula opens only with `cosmos nebula enroll` or `cosmos nebula address`.
+- name: Read whether the firewall lets the client in
+  ansible.builtin.command:
+    argv: [/usr/libexec/ApplicationFirewall/socketfilterfw, --getappblocked, "{{ nebula_program }}"]
+  register: nebula_firewall
+  when: nebula_on
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Let the client in through the firewall
+  ansible.builtin.command:
+    argv: "{{ ['/usr/libexec/ApplicationFirewall/socketfilterfw'] + item + [nebula_program] }}"
+  loop:
+    - [--add]
+    - [--unblockapp]
+  when: nebula_on and ('permitted' not in nebula_firewall.stdout or nebula_new is changed)
+  changed_when: true
+  check_mode: "{{ ansible_check_mode }}"
+
+# The door of Nebula follows its address and its interface: the rules are computed again now.
+- name: Compute and load the entry rules for Nebula
+  ansible.builtin.command:
+    argv: ["{{ cosmos_lib }}/libexec/network-entry.sh", "--wait"]
+  register: nebula_rules
+  changed_when: "'entry rules changed' in (nebula_rules.stdout ~ nebula_rules.stderr)"
+  check_mode: "{{ ansible_check_mode }}"

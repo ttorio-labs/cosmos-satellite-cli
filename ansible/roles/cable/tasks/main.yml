@@ -1,10 +1,15 @@
 ---
-# Entry by the cable. On: the cable's port, the one the person gave and never an assumed one, has the address of the
-# option, and Remote Login is on, which is how SSH comes in. Remote Login also accepts the password to unlock the disk
-# after a power cut, before pf loads its rules (apple_ssh_and_filevault(7)): `hangar` shows that warning and asks for a
-# typed yes before it turns the access on. Off: Remote Login is turned off, because it cannot be told apart from that
-# unlocking door. Remote Login is the launchd service com.openssh.sshd, switched with launchctl and not with systemsetup,
-# which needs Full Disk Access on macOS 13 and later and fails when launchd runs it.
+# Entry by the cable. On: the cable's port, the one the person gave and never an assumed one, takes its address by
+# itself (DHCP, and link-local when no router answers, which is what a phone or a tablet on a direct cable gives), so
+# that Bonjour finds the machine on it; and Remote Login is on, which is how SSH comes in, only for the
+# administrators: the role isolation, which runs before this one, makes the access group of Remote Login and keeps the
+# agents' account out of it, and Remote Login is turned on only when that group is fit (isolation.sh access-ready:
+# it exists, has members and not the agents' account), so that a failure of the isolation never opens it to every
+# account. Remote Login also accepts the password to unlock the disk after a power cut, before pf loads its rules
+# (apple_ssh_and_filevault(7)): `cosmos` shows that warning and asks for a typed yes before it turns the access on.
+# Off: Remote Login is turned off, because it cannot be told apart from that unlocking door. Remote Login is the
+# launchd service com.openssh.sshd, switched with launchctl and not with systemsetup, which needs Full Disk Access
+# on macOS 13 and later and fails when launchd runs it.
 - name: Read whether Remote Login is disabled
   ansible.builtin.command:
     argv: [/bin/launchctl, print-disabled, system]
@@ -24,7 +29,7 @@
   ansible.builtin.command:
     argv: [/bin/launchctl, disable, system/com.openssh.sshd]
   when:
-    - hangar_cable_access != 'on'
+    - cosmos_cable_access != 'on'
     - cable_disabled.stdout is not search('"com.openssh.sshd" => (disabled|true)')
   changed_when: true
   check_mode: "{{ ansible_check_mode }}"
@@ -33,36 +38,18 @@
   ansible.builtin.command:
     argv: [/bin/launchctl, bootout, system/com.openssh.sshd]
   when:
-    - hangar_cable_access != 'on'
+    - cosmos_cable_access != 'on'
     - cable_loaded.rc == 0
   changed_when: true
   check_mode: "{{ ansible_check_mode }}"
 
-- name: Require the port and the address of the cable
+- name: Require the port of the cable
   ansible.builtin.assert:
     that:
-      - hangar_cable_port is match('^en[0-9]+$')
-      - hangar_cable_address is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}$')
-    fail_msg: "The cable's port and address are not set: run hangar set cable-access on."
+      - cosmos_cable_port is match('^en[0-9]+$')
+    fail_msg: "The cable's port is not set: run cosmos set cable-access on."
     quiet: true
-  when: hangar_cable_access == 'on'
-
-- name: Read the default route
-  ansible.builtin.command:
-    argv: [/sbin/route, -n, get, default]
-  register: cable_route
-  changed_when: false
-  check_mode: false
-  when: hangar_cable_access == 'on'
-
-- name: Refuse the port that carries the default route
-  ansible.builtin.assert:
-    that:
-      - cable_route.stdout is search('(?m)^ *interface: +[a-z]+[0-9]+')
-      - cable_route.stdout is not search('(?m)^ *interface: +' ~ hangar_cable_port ~ ' *$')
-    fail_msg: "{{ hangar_cable_port }} carries the default route, or the route cannot be read: it cannot be the cable's port."
-    quiet: true
-  when: hangar_cable_access == 'on'
+  when: cosmos_cable_access == 'on'
 
 - name: Read the network services in order
   ansible.builtin.command:
@@ -70,43 +57,73 @@
   register: cable_services
   changed_when: false
   check_mode: false
-  when: hangar_cable_access == 'on'
+  when: cosmos_cable_access == 'on'
 
 - name: Find the service of the cable's port
   ansible.builtin.set_fact:
     cable_service: >-
-      {{ (cable_services.stdout | regex_search('\(\d+\) ([^\n]+)\n[^\n]*Device: ' ~ hangar_cable_port ~ '\)', '\1') or []) | first | default('') }}
-  when: hangar_cable_access == 'on'
+      {{ (cable_services.stdout | regex_search('\(\d+\) ([^\n]+)\n[^\n]*Device: ' ~ cosmos_cable_port ~ '\)', '\1') or []) | first | default('') }}
+  when: cosmos_cable_access == 'on'
 
 - name: Require a service for the cable's port
   ansible.builtin.assert:
     that: cable_service | length > 0
-    fail_msg: "{{ hangar_cable_port }} is no network service of this machine (networksetup -listnetworkserviceorder)."
+    fail_msg: "{{ cosmos_cable_port }} is no network service of this machine (networksetup -listnetworkserviceorder)."
     quiet: true
-  when: hangar_cable_access == 'on'
+  when: cosmos_cable_access == 'on'
 
-- name: Read the address of the cable
+- name: Read how the cable takes its address
   ansible.builtin.command:
     argv: [/usr/sbin/networksetup, -getinfo, "{{ cable_service }}"]
   register: cable_info
   changed_when: false
   check_mode: false
-  when: hangar_cable_access == 'on'
+  when: cosmos_cable_access == 'on'
 
-- name: Give the cable its address
+- name: Let the cable take its address by itself
   ansible.builtin.command:
-    argv: [/usr/sbin/networksetup, -setmanual, "{{ cable_service }}", "{{ hangar_cable_address }}", 255.255.255.0]
+    argv: [/usr/sbin/networksetup, -setdhcp, "{{ cable_service }}"]
   when:
-    - hangar_cable_access == 'on'
-    - "('IP address: ' ~ hangar_cable_address) not in cable_info.stdout"
+    - cosmos_cable_access == 'on'
+    - "'DHCP Configuration' not in cable_info.stdout"
   changed_when: true
   check_mode: "{{ ansible_check_mode }}"
+
+- name: Read whether the access group of Remote Login is fit
+  ansible.builtin.command:
+    argv: ["{{ cosmos_lib }}/libexec/isolation.sh", access-ready]
+  environment:
+    COSMOS_ETC: "{{ cosmos_options_file | dirname }}"
+  register: cable_access_ready
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: cosmos_cable_access == 'on'
+
+- name: Say that the access group of Remote Login is not fit
+  ansible.builtin.debug:
+    msg: >-
+      The access group of Remote Login is not fit ({{ cable_access_ready.stderr }}): Remote Login is
+      {{ 'on, and not for the administrators alone' if remote_login_on else 'off' }}.
+  vars:
+    remote_login_on: "{{ cable_loaded.rc == 0 and cable_disabled.stdout is not search('\"com.openssh.sshd\" => (disabled|true)') }}"
+  when:
+    - cosmos_cable_access == 'on'
+    - cable_access_ready.rc != 0
+
+- name: Note that Remote Login could not be made fit
+  ansible.builtin.set_fact:
+    cable_failed: ['Remote Login']
+  when:
+    - cosmos_cable_access == 'on'
+    - cable_access_ready.rc != 0
 
 - name: Enable Remote Login
   ansible.builtin.command:
     argv: [/bin/launchctl, enable, system/com.openssh.sshd]
   when:
-    - hangar_cable_access == 'on'
+    - cosmos_cable_access == 'on'
+    - cable_access_ready.rc == 0
     - cable_disabled.stdout is search('"com.openssh.sshd" => (disabled|true)')
   changed_when: true
   check_mode: "{{ ansible_check_mode }}"
@@ -115,7 +132,8 @@
   ansible.builtin.command:
     argv: [/bin/launchctl, bootstrap, system, /System/Library/LaunchDaemons/ssh.plist]
   when:
-    - hangar_cable_access == 'on'
+    - cosmos_cable_access == 'on'
+    - cable_access_ready.rc == 0
     - cable_loaded.rc != 0
   changed_when: true
   check_mode: "{{ ansible_check_mode }}"

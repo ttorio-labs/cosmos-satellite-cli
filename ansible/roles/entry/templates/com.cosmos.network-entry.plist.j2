@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.hangar.network-entry</string>
-  <key>ProgramArguments</key><array><string>{{ hangar_lib }}/libexec/network-entry.sh</string></array>
+  <key>Label</key><string>com.cosmos.network-entry</string>
+  <key>ProgramArguments</key><array><string>{{ cosmos_lib }}/libexec/network-entry.sh</string></array>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>60</integer>
@@ -12,10 +12,10 @@
     <string>/Library/Preferences/SystemConfiguration/preferences.plist</string>
     <string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>
     <string>/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist</string>
-    <string>/etc/hangar/private-networks</string>
+    <string>/etc/cosmos/private-networks</string>
     <string>/var/db/dhcpclient/leases</string>
     <string>/private/var/run/resolv.conf</string>
   </array>
-  <key>StandardErrorPath</key><string>/var/log/hangar.log</string>
+  <key>StandardErrorPath</key><string>/var/log/cosmos.log</string>
 </dict>
 </plist>

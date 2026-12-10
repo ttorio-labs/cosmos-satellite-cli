@@ -33,7 +33,7 @@ jobs:
 
       - name: Package the contents of the tag
         run: |
-          git archive --format=tar.gz --prefix=hangar-installer/ --add-virtual-file="VERSION:${GITHUB_REF_NAME}" -o "hangar-installer-${GITHUB_REF_NAME}.tar.gz" HEAD
+          git archive --format=tar.gz --prefix=hangar-installer/ --add-virtual-file="hangar-installer/VERSION:${GITHUB_REF_NAME}" -o "hangar-installer-${GITHUB_REF_NAME}.tar.gz" HEAD
 
       - name: Sign the package
         env:

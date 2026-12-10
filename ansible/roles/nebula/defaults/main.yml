@@ -1,0 +1,20 @@
+---
+# The pinned client of Managed Nebula (spec private-network, Cliente de Managed Nebula): the version of dnclient, the
+# SHA-256 of its universal binary and the Apple team that signs it. Defined Networking publishes no sums: the one here
+# is that of the download of 9 Dec 2026, and the signature is what says whose program it is.
+nebula_client_version: 1.1.0
+nebula_client_url: "https://dl.defined.net/stable/binaries/dnclient/v{{ nebula_client_version }}/macos/dnclient"
+nebula_client_sha256: 7b60a37a7945bd1b4b4a5d6e122d9dcbd497519d1e59810f8e38b24659b819be
+nebula_client_team: 576H3XS7FP
+# What the signature must be: a Developer ID of Apple, of that team.
+nebula_client_signature: >-
+  anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and
+  certificate leaf[field.1.2.840.113635.100.6.1.13] exists and
+  certificate leaf[subject.OU] = "{{ nebula_client_team }}"
+# Where it lives: the program in the folder of cosmos, of root; the launchd job that the client itself installs; its
+# settings and the private key of the Mac, which the client makes and nothing of Hangar reads; and its logs.
+nebula_bin: "{{ cosmos_lib }}/nebula"
+nebula_service_plist: /Library/LaunchDaemons/dnclient.plist
+nebula_etc: /etc/defined
+nebula_log_dir: /usr/local/var/log
+nebula_log_pattern: "dnclient.*.log"

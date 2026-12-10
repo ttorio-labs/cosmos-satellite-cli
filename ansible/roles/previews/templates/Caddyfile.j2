@@ -1,0 +1,152 @@
+{% macro address(port) -%}
+{% for name in previews_names %}https://{{ name }}:{{ port }}{{ ", " if not loop.last }}{% else %}http://:{{ port }}{% endfor %}
+{%- endmacro %}
+# The entry of the previews (spec preview-gate), written by `cosmos apply`. Each port p of 8080-8179 leads to
+# 127.0.0.1:p+10000, the Caddy of the views of the agent's account, whatever the Host header says; neither the password
+# nor any credential reaches it.
+{
+	admin off
+	persist_config off
+{% if previews_names %}
+	# HTTPS with the authority of this Mac and nothing else: no port 80, no root put in the trust of the Mac, and no
+	# certificate asked of anyone outside. The root comes without its key, which no file has.
+	auto_https disable_redirects
+	skip_install_trust
+	pki {
+		ca cosmos {
+			root {
+				cert {{ previews_authority }}/root.crt
+			}
+			intermediate {
+				cert {{ previews_authority_secret }}/intermediate.crt
+				key {{ previews_authority_secret }}/intermediate.key
+			}
+		}
+	}
+	# On each port a request without TLS is sent to https:// with 308, and there is no HTTP/3.
+{% for port in range(previews_entry_first, previews_entry_first + previews_entry_count) %}
+	servers :{{ port }} {
+		listener_wrappers {
+			http_redirect
+			tls
+		}
+		protocols h1 h2
+	}
+{% endfor %}
+{% else %}
+	auto_https off
+{% endif %}
+	# Its own log, which it rolls itself: a request from Internet may write an error line, and nothing else rotates it.
+	log {
+		output file {{ previews_home }}/entry.log {
+			roll_size 1MiB
+			roll_keep 5
+		}
+	}
+}
+
+(to_views) {
+	reverse_proxy 127.0.0.1:{args[0]} {
+		header_up -Authorization
+		header_up -Proxy-Authorization
+	}
+}
+
+{% if previews_names %}
+(with_authority) {
+	tls {
+		issuer internal {
+			ca cosmos
+		}
+	}
+}
+
+# The first port also hands the root of this Mac, which the entry reads itself: the views are not asked.
+{{ address(previews_entry_first) }} {
+	import with_authority
+	handle /.cosmos/authority.crt {
+		header Content-Type application/x-x509-ca-cert
+		root * {{ previews_authority }}
+		rewrite * /root.crt
+		file_server
+	}
+	handle {
+		import to_views {{ previews_entry_first + previews_internal }}
+	}
+	handle_errors {
+		respond "No hay vistas en este Mac. La raíz de sus certificados: /.cosmos/authority.crt" 503
+	}
+}
+{% else %}
+http://:{{ previews_entry_first }} {
+	import to_views {{ previews_entry_first + previews_internal }}
+	handle_errors {
+		respond "No hay vistas en este Mac." 503
+	}
+}
+{% endif %}
+{% for port in range(previews_entry_first + 1, previews_entry_first + previews_entry_count) %}
+
+{{ address(port) }} {
+{% if previews_names %}
+	import with_authority
+{% endif %}
+	import to_views {{ port + previews_internal }}
+	handle_errors {
+		respond "No hay vista en este puerto." 502
+	}
+}
+{% endfor %}
+{% if previews_tunnel %}
+
+# The gate of Internet, only on the loopback, where cloudflared brings every name. Before each request it asks the views,
+# with GET, without body and with the same name, whether the application is public: only 204 lets it pass without the
+# password. Any other answer, or none, asks for it.
+http://:{{ previews_gate_port }} {
+	bind 127.0.0.1
+	header {
+		defer
+		Cache-Control no-store
+		X-Robots-Tag noindex
+	}
+	@private not vars cosmos_public yes
+	route {
+		reverse_proxy 127.0.0.1:{{ previews_names_port }} {
+			method GET
+			rewrite /.cosmos/public
+			header_up -Authorization
+			header_up -Proxy-Authorization
+			header_up -Content-Length
+			header_up -Transfer-Encoding
+			@public status 204
+			handle_response @public {
+				vars cosmos_public yes
+			}
+			handle_response {
+				vars cosmos_public no
+			}
+		}
+		basic_auth @private {
+			import {{ previews_etc }}/password
+		}
+		import to_views {{ previews_names_port }}
+	}
+	# A public application whose view fails answers the brief error. With no answer to the question, or an error of a
+	# view that is not public, a request without credentials is asked for them; with them, they are checked before it.
+	handle_errors {
+		@public vars cosmos_public yes
+		@anonymous not header Authorization *
+		route {
+			header Cache-Control no-store
+			header X-Robots-Tag noindex
+			respond @public "No hay vista." 502
+			header @anonymous WWW-Authenticate "Basic realm=\"restricted\""
+			respond @anonymous 401
+			basic_auth {
+				import {{ previews_etc }}/password
+			}
+			respond "No hay vista." 502
+		}
+	}
+}
+{% endif %}

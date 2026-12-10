@@ -1,0 +1,32 @@
+---
+# The pinned downloads of the previews (spec preview-gate): the version of each program and the SHA-256 of its archive
+# and of the binary inside it. Caddy is the version that cosmos-preview pins (tooling/cosmos-preview-caddy.mjs); the
+# sums are those of the releases on GitHub, and cloudflared's binary sum is the one its release notes publish.
+previews_caddy_version: 2.11.9
+previews_caddy_url: "https://github.com/caddyserver/caddy/releases/download/v{{ previews_caddy_version }}/caddy_{{ previews_caddy_version }}_mac_arm64.tar.gz"
+previews_caddy_archive_sha256: d075afc620376679a77b453399bf7ada264cab3280b2833e4ed1372abc0c1c13
+previews_caddy_sha256: 151fe2febcc0e7baf8a88d2e206953b813975aca3b0e35dd5573d826972caecd
+previews_cloudflared_version: 2026.12.0
+previews_cloudflared_url: "https://github.com/cloudflare/cloudflared/releases/download/{{ previews_cloudflared_version }}/cloudflared-darwin-arm64.tgz"
+previews_cloudflared_archive_sha256: 898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60
+previews_cloudflared_sha256: 95b34a85e06aa1d11e3b62fc305fa41078f33db0774f9c6ef5a298f52b1ba9dc
+# Where they live: the binaries in the program's folder, of root; the configuration and the secrets in a folder of root
+# that only the service account may read; the service account's own data (Caddy's) in its home.
+previews_account: _cosmospreview
+previews_bin: "{{ cosmos_lib }}/preview"
+previews_etc: /etc/cosmos/preview
+previews_home: /var/db/cosmos-preview
+# The authority of the previews (libexec/authority.sh makes it): the intermediate and its key next to the configuration,
+# where only root and the service account read; the root and the names of the Mac where every account reads them. The
+# certificates of each name, which the entry signs, are in a folder of the data of its Caddy that is there only once
+# it has signed one: Caddy makes the rest of its data again at each start.
+previews_authority_secret: "{{ previews_etc }}/authority"
+previews_authority: /etc/cosmos/preview-authority
+previews_certificates: "{{ previews_home }}/data/caddy/certificates"
+# The ports: the entry answers on 8080-8179 of every interface and leads each port p to 127.0.0.1:p+10000, the Caddy of
+# the views; the gate answers on 127.0.0.1:8443 and leads to the views by name, on 127.0.0.1:18000.
+previews_entry_first: 8080
+previews_entry_count: 100
+previews_internal: 10000
+previews_gate_port: 8443
+previews_names_port: 18000

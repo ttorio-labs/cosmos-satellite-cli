@@ -10,5 +10,5 @@
 - name: Require FileVault to be on
   ansible.builtin.assert:
     that: "'FileVault is On' in filevault_status.stdout"
-    fail_msg: "FileVault is off. Run `sudo fdesetup enable` on a terminal, write down the recovery key, and run hangar apply."
+    fail_msg: "FileVault is off. Run `sudo fdesetup enable` on a terminal, write down the recovery key, and run cosmos apply."
     quiet: true

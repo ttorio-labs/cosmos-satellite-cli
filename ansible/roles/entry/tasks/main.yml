@@ -9,13 +9,13 @@
     group: wheel
     mode: "0755"
   loop:
-    - /etc/hangar
-    - /var/db/hangar
+    - /etc/cosmos
+    - /var/db/cosmos
 
 - name: Keep the list of the private networks
   ansible.builtin.copy:
     content: ""
-    dest: /etc/hangar/private-networks
+    dest: /etc/cosmos/private-networks
     owner: root
     group: wheel
     mode: "0644"
@@ -24,7 +24,7 @@
 - name: Read the owner and the mode of the program and of its parents
   ansible.builtin.stat:
     path: "{{ item }}"
-  loop: "{{ [hangar_lib ~ '/libexec/network-entry.sh', hangar_lib ~ '/libexec', hangar_lib, hangar_lib | dirname, hangar_lib | dirname | dirname] }}"
+  loop: "{{ [cosmos_lib ~ '/libexec/network-entry.sh', cosmos_lib ~ '/libexec', cosmos_lib, cosmos_lib | dirname, cosmos_lib | dirname | dirname] }}"
   register: entry_stat
   when: not ansible_check_mode
 
@@ -43,8 +43,8 @@
 
 - name: Install the launchd job of the network entry
   ansible.builtin.template:
-    src: com.hangar.network-entry.plist.j2
-    dest: /Library/LaunchDaemons/com.hangar.network-entry.plist
+    src: com.cosmos.network-entry.plist.j2
+    dest: /Library/LaunchDaemons/com.cosmos.network-entry.plist
     owner: root
     group: wheel
     mode: "0644"
@@ -52,14 +52,16 @@
 
 - name: Load the launchd job of the network entry
   community.general.launchd:
-    name: com.hangar.network-entry
+    name: com.cosmos.network-entry
     state: "{{ 'reloaded' if entry_plist.changed else 'started' }}"
+  # In a test run a plist that is not written yet cannot be read by launchd: its template already says it changes.
+  when: not (ansible_check_mode and entry_plist.changed)
 
 # --wait: if the job of the network entry is running at the same moment, this run waits for it and then does its own, so
 # a failure is never hidden behind the job's run.
 - name: Compute and load the entry rules now
   ansible.builtin.command:
-    argv: ["{{ hangar_lib }}/libexec/network-entry.sh", "--wait"]
+    argv: ["{{ cosmos_lib }}/libexec/network-entry.sh", "--wait"]
   register: entry_rules
   changed_when: "'entry rules changed' in (entry_rules.stdout ~ entry_rules.stderr)"
   check_mode: "{{ ansible_check_mode }}"

@@ -16,13 +16,13 @@
 - name: Never sleep and start again after a power failure
   ansible.builtin.command: /usr/bin/pmset -a sleep 0 disksleep 0 powernap 0 standby 0 autorestart 1
   when:
-    - hangar_dedicated == 'on'
+    - cosmos_dedicated == 'on'
     - dedicated_power.stdout is not search('(?m)^ *sleep +0( |$)') or dedicated_power.stdout is not search('(?m)^ *autorestart +1( |$)')
   changed_when: true
   check_mode: "{{ ansible_check_mode }}"
 
 - name: Turn the indexing of Spotlight off
   ansible.builtin.command: /usr/bin/mdutil -a -i off
-  when: hangar_dedicated == 'on' and 'Indexing enabled' in dedicated_spotlight.stdout
+  when: cosmos_dedicated == 'on' and 'Indexing enabled' in dedicated_spotlight.stdout
   changed_when: true
   check_mode: "{{ ansible_check_mode }}"

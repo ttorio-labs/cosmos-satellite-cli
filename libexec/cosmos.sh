@@ -1,36 +1,41 @@
 #!/bin/bash
-# The hangar program (spec machine-setup): the options of the machine and what is applied of them, and the entry rules.
-# hangar.sh list | set NAME VALUE | apply [--check] | confirm | network private|public | init TYPE
+# The cosmos program (spec machine-setup): the options of the machine and what is applied of them, and the entry rules.
+# cosmos.sh list | set NAME VALUE | apply [--check] | check | confirm | network private|public | preview token|password
+# | nebula enroll|address | init TYPE
 # revert is for the launchd job that puts a change of the entry rules back when it is not confirmed.
 set -euo pipefail
 # The root program looks for its commands only in the system's folders, whatever PATH it was started with; the tests
-# put their fake commands first through HANGAR_TEST_BIN, which use_test_bin honours only when this is not root.
+# put their fake commands first through COSMOS_TEST_BIN, which use_test_bin honours only when this is not root.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
+# shellcheck source=origin.sh
+. "$here/origin.sh"
+# shellcheck source=preview.sh
+. "$here/preview.sh"
+# shellcheck source=nebula.sh
+. "$here/nebula.sh"
 use_test_bin
-readonly LIB="${HANGAR_LIB:-${here%/*}}"
-readonly APPLIED="$HANGAR_STATE/applied-options"
-readonly PENDING="$HANGAR_STATE/pending"
+readonly LIB="${COSMOS_LIB:-${here%/*}}"
+readonly APPLIED="$COSMOS_STATE/applied-options"
+readonly APPLIED_CLIENT="$COSMOS_STATE/applied-nebula-client"
+readonly PENDING="$COSMOS_STATE/pending"
 # The mark that a confirm leaves when it comes while an apply runs, where the machine's restart empties it.
-readonly CONFIRMED="$HANGAR_RUN/confirmed-during-apply"
-readonly REVERT_PLIST="${HANGAR_LAUNCHD_DIR:-/Library/LaunchDaemons}/com.hangar.revert.plist"
-readonly ALL_TAGS="cleanup,filevault,firewall,dedicated,cable,entry"
-readonly OPTION_KEYS=(DEDICATED_SETTINGS CABLE_ACCESS CABLE_ADDRESS CABLE_PORT NEBULA_INTERFACE)
-# pgrep -x compares the whole name of the process, so the names are written in full (probed on macOS:
-# TeamViewer_Service matches and its first 16 characters do not). To be confirmed with the real pgrep on the Mac.
-REMOTE_PROCESSES='sshd|sshd-session|screensharingd|ARDAgent|TeamViewer|TeamViewer_Service|AnyDesk|remoting_host'
-REMOTE_PROCESSES+='|remoting_me2me_host'
-REMOTE_PROCESSES+='|mosh-server|Xvnc|x11vnc|OSXvnc-server|vncserver'
-readonly REMOTE_PROCESSES
-readonly ANCHOR="com.apple/250.hangar-entry"
-readonly ENTRY_PLIST="${HANGAR_LAUNCHD_DIR:-/Library/LaunchDaemons}/com.hangar.network-entry.plist"
+readonly CONFIRMED="$COSMOS_RUN/confirmed-during-apply"
+readonly REVERT_PLIST="${COSMOS_LAUNCHD_DIR:-/Library/LaunchDaemons}/com.cosmos.revert.plist"
+readonly ALL_TAGS="cleanup,filevault,firewall,dedicated,isolation,disks,cable,entry,previews,nebula"
+readonly PREVIEW_KEYS=(PREVIEWS PREVIEW_TUNNEL PREVIEW_HTTPS PREVIEW_DOMAIN)
+readonly ISO=(AGENT_ACCOUNT ISOLATE_INTERNAL_DISK PERSONAL_VOLUMES STARTUP_CHECK)
+readonly OPTION_KEYS=(DEDICATED_SETTINGS CABLE_ACCESS CABLE_PORT "${PREVIEW_KEYS[@]}" NEBULA NEBULA_ADDRESS "${ISO[@]}")
+readonly ANCHOR="com.apple/250.cosmos-entry"
+readonly ENTRY_PLIST="${COSMOS_LAUNCHD_DIR:-/Library/LaunchDaemons}/com.cosmos.network-entry.plist"
 readonly SSHD_LABEL="system/com.openssh.sshd"
-readonly TTY_FILE="${HANGAR_TTY:-/dev/tty}"
+readonly TTY_FILE="${COSMOS_TTY:-/dev/tty}"
 
 usage() {
-  say 'usage: hangar [list | set NAME on|off|VALUE | apply [--check] | confirm | network private|public]'
+  say 'usage: cosmos [list | set NAME on|off|VALUE | apply [--check] | check | confirm | network private|public |'
+  say '              preview token|password | nebula enroll|address]'
 }
 
 need_root() {
@@ -43,7 +48,12 @@ need_root() {
 tag_of() {
   case "$1" in
   DEDICATED_SETTINGS) printf dedicated ;;
+  AGENT_ACCOUNT) printf isolation ;;
+  ISOLATE_INTERNAL_DISK | PERSONAL_VOLUMES) printf disks ;;
+  STARTUP_CHECK) ;;
   CABLE_*) printf cable ;;
+  PREVIEW*) printf previews ;;
+  NEBULA) printf nebula ;;
   *) printf entry ;;
   esac
 }
@@ -65,6 +75,23 @@ cmd_list() {
     name="$(printf '%s' "$key" | tr 'A-Z_' 'a-z-')"
     printf '%s: %s (%s)\n' "$name" "$value" "$state"
   done
+  if swap_pending; then say 'nebula client: another one comes with this package (pending)'; fi
+  say_previews
+  say 'isolation of the agents: cosmos check (as root) says whether each measure is in place.'
+}
+
+# Where the previews open. With HTTPS applied, which the names file of the authority says, what authority.sh shows of
+# it; without it, the index over Nebula, once the address of the Mac in it is noted and the previews are on.
+say_previews() {
+  local address previews
+  if [ -e "$COSMOS_ETC/preview-authority/names" ]; then
+    "$here/authority.sh" show
+    return 0
+  fi
+  address="$(option NEBULA_ADDRESS)"
+  previews="$(option PREVIEWS)"
+  [ -n "$address" ] && [ "$previews" = on ] || return 0
+  say "previews over Nebula: http://$address:8080"
 }
 
 # The warning that comes with the access by cable. Remote Login cannot be told apart from the unlocking of the disk over
@@ -81,55 +108,55 @@ confirm_cable() {
   [ "$answer" = yes ]
 }
 
-write_option() {
-  local file="$HANGAR_ETC/options" temp="$HANGAR_ETC/options.new"
-  [ -e "$file" ] || die "there is no options file: run the installer first"
+# Leaves in the file $1 only the lines that do not match the pattern $2, and then the lines $3 and on. The file is
+# never seen half written.
+rewrite_lines() {
+  local file="$1" pattern="$2"
+  shift 2
   {
-    grep -v "^$1=" "$file" || true
-    printf '%s=%s\n' "$1" "$2"
-  } >"$temp"
-  chmod 644 "$temp"
-  mv "$temp" "$file"
+    grep -Ev "$pattern" "$file" || true
+    [ "$#" -eq 0 ] || printf '%s\n' "$@"
+  } >"$file.new"
+  chmod 644 "$file.new"
+  mv "$file.new" "$file"
 }
 
-# Refuses a port that carries the default route: the cable is a way in, never the way out to the internet.
+write_option() {
+  local file="$COSMOS_ETC/options"
+  [ -e "$file" ] || die "there is no options file: run the installer first"
+  rewrite_lines "$file" "^$1=" "$1=$2"
+}
+
+# The cable's port is only said, never assumed. It may carry a router too: then the rules take it for one more network.
 check_cable_port() {
-  local current pattern
+  local pattern
   pattern="$(option_pattern CABLE_PORT)"
   [[ "$1" =~ $pattern ]] || die "invalid value for cable-port: $1"
-  current="$(default_interface)"
-  [ -n "$current" ] || die "the default route cannot be read, so the cable's port cannot be checked"
-  [ "$1" != "$current" ] || die "$1 carries the default route of this machine: it cannot be the cable's port"
 }
 
-# Asks on the terminal for the port and the address of the cable, checks them and prints "port address".
+# Asks on the terminal for the port of the cable, checks it and prints it. The machine takes its address on the cable by
+# itself: a link-local one, which the phone or the tablet finds by Bonjour.
 ask_cable() {
-  local port address pattern
-  printf 'Network port of the cable, such as en5 (not the one that gives the machine its internet): ' >&2
+  local port
+  printf 'Network port of the cable, such as en5: ' >&2
   read -r port <&3 || port=""
   check_cable_port "$port"
-  printf 'Address that the machine has on the cable: ' >&2
-  read -r address <&3 || address=""
-  pattern="$(option_pattern CABLE_ADDRESS)"
-  [[ "$address" =~ $pattern ]] || die "invalid value for cable-address: $address"
-  printf '%s %s' "$port" "$address"
+  printf '%s' "$port"
 }
 
-# What turning on the access by cable needs: the port and the address, asked when the options do not hold them.
+# What turning on the access by cable needs: the port, asked when the options do not hold it.
 ensure_cable() {
-  local pair port address
+  local port
   port="$(option CABLE_PORT)"
-  address="$(option CABLE_ADDRESS)"
-  if [ -z "$port" ] || [ -z "$address" ]; then
-    pair="$(ask_cable)"
-    write_option CABLE_PORT "${pair% *}"
-    write_option CABLE_ADDRESS "${pair#* }"
+  if [ -z "$port" ]; then
+    port="$(ask_cable)"
+    write_option CABLE_PORT "$port"
   else
     check_cable_port "$port"
   fi
 }
 
-# Access by cable needs the typed yes of the warning, and then its port and address.
+# Access by cable needs the typed yes of the warning, and then its port.
 turn_cable_on() {
   confirm_cable || die "cable-access stays off: it was not confirmed"
   ensure_cable
@@ -139,9 +166,45 @@ turn_cable_on() {
 prepare_option() {
   case "$1" in
   CABLE_PORT) check_cable_port "$2" ;;
+  AGENT_ACCOUNT) "$here/isolation.sh" account "$2" ;;
+  ISOLATE_INTERNAL_DISK) [ "$2" != on ] || "$here/isolation.sh" internal-check ;;
   CABLE_ACCESS) [ "$2" != on ] || turn_cable_on ;;
+  PREVIEW_TUNNEL) [ "$2" != on ] || previews_are_on preview-tunnel ;;
+  PREVIEW_HTTPS) [ "$2" != on ] || previews_are_on preview-https ;;
+  PREVIEW_DOMAIN) https_is_off ;;
   *) ;;
   esac
+}
+
+# What turning an option off takes with it.
+turn_off_with() {
+  local tunnel https address
+  [ "$2" = off ] || return 0
+  # Without the entry there is no gate and nothing serves HTTPS: turning the previews off turns both off with them.
+  tunnel="$(option PREVIEW_TUNNEL)"
+  if [ "$1" = PREVIEWS ] && [ "$tunnel" = on ]; then
+    write_option PREVIEW_TUNNEL off
+    say 'preview-tunnel is off too: it needs previews.'
+  fi
+  https="$(option PREVIEW_HTTPS)"
+  if [ "$1" = PREVIEWS ] && [ "$https" = on ]; then
+    write_option PREVIEW_HTTPS off
+    say 'preview-https is off too: it needs previews.'
+  fi
+  # Without the client the address is nobody's: turning Nebula off closes its door too.
+  address="$(option NEBULA_ADDRESS)"
+  if [ "$1" = NEBULA ] && [ -n "$address" ]; then
+    rewrite_lines "$COSMOS_ETC/options" '^NEBULA_ADDRESS='
+    say 'nebula-address is removed too: without Nebula no interface has it.'
+  fi
+}
+
+# The domain of the previews has no off: the word takes it out of the options.
+remove_preview_domain() {
+  https_is_off
+  [ -e "$COSMOS_ETC/options" ] || die "there is no options file: run the installer first"
+  rewrite_lines "$COSMOS_ETC/options" '^PREVIEW_DOMAIN='
+  say 'preview-domain is removed; run cosmos apply to apply it.'
 }
 
 cmd_set() {
@@ -150,52 +213,81 @@ cmd_set() {
   case "$name" in filevault | firewall | disk-encryption) die "$name is always on" ;; *) ;; esac
   key="$(printf '%s' "$name" | tr 'a-z-' 'A-Z_')"
   [ "$key" != MACHINE_TYPE ] || die "the machine type is chosen when the installer runs"
+  # The address is noted only after it is seen on the interface of Nebula, from the console or the cable.
+  [ "$key" != NEBULA_ADDRESS ] || die "nebula-address is written by cosmos nebula address, not by cosmos set"
   pattern="$(option_pattern "$key")" || die "unknown option: $name"
-  [[ "$value" =~ $pattern ]] || die "invalid value for $name: $value"
+  if [ "$key" = PREVIEW_DOMAIN ] && [ "$value" = off ]; then
+    remove_preview_domain
+    return 0
+  fi
+  if [ "$value" = off ] && { [ "$key" = AGENT_ACCOUNT ] || [ "$key" = PERSONAL_VOLUMES ]; }; then
+    # The options that have no off: the word takes them out, and the measures they gave stay as they are.
+    [ -e "$COSMOS_ETC/options" ] || die "there is no options file: run the installer first"
+    rewrite_lines "$COSMOS_ETC/options" "^$key="
+    say "$name is removed; run cosmos apply to apply it."
+    return 0
+  fi
+  if ! [[ "$value" =~ $pattern ]] || ! value_allowed "$key" "$value"; then die "invalid value for $name: $value"; fi
   prepare_option "$key" "$value"
   write_option "$key" "$value"
-  say "$name is $value; run hangar apply to apply it."
+  say "$name is $value; run cosmos apply to apply it."
+  turn_off_with "$key" "$value"
 }
 
 cmd_init() {
-  local type="${1:-}" file="$HANGAR_ETC/options" pair="" dedicated=off cable=off
+  local type="${1:-}" file="$COSMOS_ETC/options" port="" dedicated=off cable=off
   need_root
   case "$type" in server | mixed) ;; *) die "the machine type is server or mixed" ;; esac
   if [ -e "$file" ]; then
     say 'The options already exist and stay as they are.'
     return 0
   fi
-  mkdir -p "$HANGAR_ETC"
+  mkdir -p "$COSMOS_ETC"
   [ "$type" != server ] || dedicated=on
   # Everything is asked before anything is written: a question that fails leaves no options file, and not half of one.
   if [ "$type" = server ]; then
     if confirm_cable; then
-      pair="$(ask_cable)"
+      port="$(ask_cable)"
       cable=on
     else
-      say 'Access by cable stays off: turn it on later with hangar set cable-access on.'
+      say 'Access by cable stays off: turn it on later with cosmos set cable-access on.'
     fi
   fi
   {
     printf '%s\n' "MACHINE_TYPE=$type" "DEDICATED_SETTINGS=$dedicated" "CABLE_ACCESS=$cable"
-    [ -z "$pair" ] || printf '%s\n' "CABLE_PORT=${pair% *}" "CABLE_ADDRESS=${pair#* }"
+    [ -z "$port" ] || printf '%s\n' "CABLE_PORT=$port"
   } >"$file.new"
   chmod 644 "$file.new"
   mv "$file.new" "$file"
 }
 
-# The tags of what changed since the last apply, or all of them when nothing was applied yet.
+# The tags of the isolation (a comma after each) with something to do although no option changed: a measure undone.
+isolation_drift() {
+  local drift
+  drift="$("$here/isolation.sh" drift 2>/dev/null)" || return 0
+  printf '%s' "${drift:+$drift,}"
+}
+
+# The tags of what changed since the last apply, or all of them when nothing was applied yet. A fixed address of the
+# cable that was applied puts the cable's service back to automatic, and a name of Nebula's interface, applied or only
+# written in the options, has the entry rule computed again without it. A package that pins another client of Nebula
+# than the one applied has the role of Nebula run again, with Nebula on, and that is what swaps the client: not from
+# an SSH session that does not come from the cable, where the swap waits.
 changed_tags() {
   local key tag tags="," before now
   if [ ! -e "$APPLIED" ]; then
     printf '%s' "$ALL_TAGS"
     return 0
   fi
+  if grep -q '^CABLE_ADDRESS=' "$APPLIED"; then tags=",cable,"; fi
+  if grep -qs '^NEBULA_INTERFACE=' "$APPLIED" "$COSMOS_ETC/options"; then tags="${tags}entry,"; fi
+  if client_to_swap && ! swap_waits; then tags="${tags}nebula,"; fi
+  tags="$tags$(isolation_drift)"
   for key in "${OPTION_KEYS[@]}"; do
     before="$(option_in "$APPLIED" "$key")"
     now="$(option "$key")"
-    if [ "$before" != "$now" ]; then
-      tag="$(tag_of "$key")"
+    tag="$(tag_of "$key")"
+    if [ "$before" != "$now" ] && [ -n "$tag" ]; then
       case "$tags" in *",$tag,"*) ;; *) tags="$tags$tag," ;; esac
     fi
   done
@@ -203,8 +295,12 @@ changed_tags() {
   printf '%s' "${tags%,}"
 }
 
+# The cable turns Remote Login on: the isolation, which makes its access group, goes with it; the revert ($3) skips it.
 run_ansible() {
-  local args=(-i 'localhost,' -c local site.yml --tags "$1" -e "hangar_options_file=$HANGAR_ETC/options")
+  local tags="$1" args=(-i 'localhost,' -c local site.yml)
+  [ "${3:-}" != revert ] || args+=(--skip-tags "isolation,disks")
+  [[ ",$tags," != *,cable,* || ",$tags," == *,isolation,* || "${3:-}" = revert ]] || tags="isolation,$tags"
+  args+=(--tags "$tags" -e "cosmos_options_file=$COSMOS_ETC/options")
   [ "$2" = no ] || args+=(--check --diff)
   (cd "$LIB/ansible" && ANSIBLE_CONFIG="$LIB/ansible/ansible.cfg" "$LIB/venv/bin/ansible-playbook" "${args[@]}")
 }
@@ -215,10 +311,10 @@ write_revert_plist() {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.hangar.revert</string>
-  <key>ProgramArguments</key><array><string>$here/hangar.sh</string><string>revert</string></array>
+  <key>Label</key><string>com.cosmos.revert</string>
+  <key>ProgramArguments</key><array><string>$here/cosmos.sh</string><string>revert</string></array>
   <key>StartInterval</key><integer>300</integer>
-  <key>StandardErrorPath</key><string>$HANGAR_LOG</string>
+  <key>StandardErrorPath</key><string>$COSMOS_LOG</string>
 </dict>
 </plist>
 PLIST
@@ -239,13 +335,13 @@ arm_countdown() {
     : >"$PENDING/first"
     remote_login_state >"$PENDING/remote-login"
   fi
-  if [ -e "$HANGAR_ETC/private-networks" ]; then
-    cp "$HANGAR_ETC/private-networks" "$PENDING/private-networks"
+  if [ -e "$COSMOS_ETC/private-networks" ]; then
+    cp "$COSMOS_ETC/private-networks" "$PENDING/private-networks"
   fi
   { date -v+5M +%H:%M 2>/dev/null || printf '5 minutes from now\n'; } >"$PENDING/deadline"
   write_revert_plist
   launchctl bootstrap system "$REVERT_PLIST"
-  say "The entry rules changed. Run hangar confirm within 5 minutes, or they are put back."
+  say "The entry rules changed. Run cosmos confirm within 5 minutes, or they are put back."
 }
 
 # How Remote Login is now, as "loaded|unloaded enabled|disabled", for the revert of a first apply.
@@ -277,9 +373,9 @@ restore_remote_login() {
 
 # Takes the countdown away. The job goes last: launchd ends it with the job that is running.
 drop_countdown() {
-  rm -rf "${HANGAR_STATE:?}/pending"
+  rm -rf "${COSMOS_STATE:?}/pending"
   rm -f "$REVERT_PLIST"
-  launchctl bootout system/com.hangar.revert || true
+  launchctl bootout system/com.cosmos.revert || true
 }
 
 # Turning the cable access off turns Remote Login off, and an installer that runs over SSH would cut its own session.
@@ -301,7 +397,30 @@ refuse_first_off_cable() {
   sshds="$(ssh_ancestors)"
   [ -n "$sshds" ] || return 0
   # shellcheck disable=SC2086 # the pids are words.
-  ssh_only_on_cable $sshds || die "the first apply over SSH is accepted only on the cable's address"
+  ssh_only_on_cable $sshds || die "the first apply over SSH is accepted only from the cable"
+}
+
+# Takes the retired keys out of the options, and says so: the fixed address of the cable and the name of Nebula's
+# interface.
+drop_retired_keys() {
+  local file="$COSMOS_ETC/options"
+  grep -Eq "^($RETIRED_KEYS)=" "$file" 2>/dev/null || return 0
+  if grep -q '^CABLE_ADDRESS=' "$file"; then
+    say 'The fixed address of the cable is retired: the cable takes a link-local address by itself.'
+  fi
+  if grep -q '^NEBULA_INTERFACE=' "$file"; then
+    say 'The name of the interface of Nebula is retired: the entry rule opens no interface by its name. It finds the'
+    say 'one of Nebula by the address that cosmos nebula address writes.'
+  fi
+  rewrite_lines "$file" "^($RETIRED_KEYS)="
+}
+
+# Takes the options as applied and, when the role of Nebula was among what ran ($1 has the tags), the client of
+# Nebula that the package pins: a swap that waits stays pending.
+record_applied() {
+  mkdir -p "$COSMOS_STATE"
+  cp "$COSMOS_ETC/options" "$APPLIED"
+  case ",$1," in *,nebula,*) pinned_client >"$APPLIED_CLIENT" ;; *) ;; esac
 }
 
 cmd_apply() {
@@ -312,8 +431,11 @@ cmd_apply() {
   # Once, here: nothing reads what earlier versions kept in the state for their locks.
   [ "$check" = yes ] || clear_old_locks
   tags="$(changed_tags)"
+  say_client_swap "$tags"
+  [ "$check" = yes ] || drop_retired_keys
   if [ -z "$tags" ]; then
     say 'Nothing to apply.'
+    [ "$check" = yes ] || record_idle
     return 0
   fi
   if [ "$check" = no ]; then
@@ -338,9 +460,16 @@ cmd_apply() {
       die "the change was put back before the apply finished: nothing was applied"
     fi
     rm -f "$CONFIRMED"
-    mkdir -p "$HANGAR_STATE"
-    cp "$HANGAR_ETC/options" "$APPLIED"
+    record_applied "$tags"
+    case ",$tags," in *,previews,*) say_previews ;; *) ;; esac
   fi
+}
+
+# Tells, measure by measure, whether the isolation of the agents is in place.
+cmd_check() {
+  need_root
+  check_options || exit 1
+  "$here/isolation.sh" check
 }
 
 cmd_confirm() {
@@ -378,7 +507,7 @@ revert_first() {
   rm -f "$APPLIED"
   # The job goes first, and its plist with it: a job that is running when it is stopped, or that would run before the
   # flush, must not load rules again with nothing left to put them right.
-  launchctl bootout system/com.hangar.network-entry || true
+  launchctl bootout system/com.cosmos.network-entry || true
   rm -f "$ENTRY_PLIST"
   pfctl -a "$ANCHOR" -F rules || log "revert: the anchor could not be flushed"
   restore_remote_login
@@ -387,14 +516,14 @@ revert_first() {
 # A later change that was not confirmed: only the entry options and the list of networks go back, in the options and in
 # what is recorded as applied, so that the rest of the options stays as it is.
 revert_change() {
-  restore_entry_options "$HANGAR_ETC/options"
+  restore_entry_options "$COSMOS_ETC/options"
   restore_entry_options "$APPLIED"
   if [ -e "$PENDING/private-networks" ]; then
-    cp "$PENDING/private-networks" "$HANGAR_ETC/private-networks"
+    cp "$PENDING/private-networks" "$COSMOS_ETC/private-networks"
   else
-    rm -f "$HANGAR_ETC/private-networks"
+    rm -f "$COSMOS_ETC/private-networks"
   fi
-  run_ansible cable,entry no || log "revert: ansible could not put the cable and the entry back"
+  run_ansible cable,entry no revert || log "revert: ansible could not put the cable and the entry back"
   "$here/network-entry.sh" --wait || log "revert: the entry rules could not be recomputed"
 }
 
@@ -417,137 +546,8 @@ cmd_revert() {
   drop_countdown
 }
 
-# Where a marking of the network comes from is worked out here, from the system and never from what the caller says or
-# from its environment: an SSH session counts only when its own socket ends at the cable's address, and the console
-# only when nobody is in by SSH or Screen Sharing and the terminal belongs to the person at the console.
-refuse_origin() {
-  die "marking a network private is accepted only at the console, or over SSH on the cable's address;" \
-    "a terminal that who does not list (tmux, VS Code) is not the console"
-}
-
-# The pid and the name of the command of each process above this one, nearest first, as "pid name" lines.
-process_chain() {
-  local pid="$$" comm step=0
-  while [ "$pid" -gt 1 ] && [ "$step" -lt 30 ]; do
-    comm="$(ps -o comm= -p "$pid")" || return 0
-    printf '%s %s\n' "$pid" "${comm##*/}"
-    pid="$(ps -o ppid= -p "$pid" | tr -d ' ')" || return 0
-    [ -n "$pid" ] || return 0
-    step=$((step + 1))
-  done
-}
-
-# The pids of every sshd that this process descends from: a hop from one SSH session into another has two.
-ssh_ancestors() {
-  process_chain | awk '$2 == "sshd" || $2 == "sshd-session" { print $1 }'
-}
-
-# "local peer" for each TCP connection of the lsof output on the input: the address that the machine has on it and the
-# one of the other end, IPv4 or [IPv6]. A socket that only listens says nothing; any other line that cannot be read
-# gives "unreadable unreadable", which is on no cable.
-connection_ends() {
-  awk '
-    function host(end) {
-      if (end ~ /^\[[0-9A-Fa-f:.]+\]:[0-9]+$/) { sub(/^\[/, "", end); sub(/\]:[0-9]+$/, "", end); return end }
-      if (end ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:[0-9]+$/) { sub(/:[0-9]+$/, "", end); return end }
-      return ""
-    }
-    /^n/ {
-      line = substr($0, 2)
-      if (line !~ /->/) {
-        if (line !~ /^(\*|[0-9.]+|\[[0-9A-Fa-f:.]+\]):[0-9]+$/) print "unreadable unreadable"
-        next
-      }
-      split(line, ends, "->")
-      here = host(ends[1]); peer = host(ends[2])
-      if (here == "" || peer == "") print "unreadable unreadable"; else print here, peer
-    }'
-}
-
-# Succeeds when the cable's port has the cable's address.
-cable_has_address() {
-  local listing port address
-  port="$(option CABLE_PORT)"
-  address="$(option CABLE_ADDRESS)"
-  listing="$(ifconfig "$port")" || return 1
-  printf '%s\n' "$listing" |
-    awk -v a="$address" '$1 == "inet" && $2 == a { found = 1 } END { exit !found }'
-}
-
-# Succeeds when the address is on the cable's /24 and is not an address of the machine itself, loopback included: an SSH
-# hop from the machine into itself never comes from the cable. The arguments: the address, the cable's address, and the
-# addresses of the machine, one per line.
-from_the_cable() {
-  [ "${1%.*}" = "${2%.*}" ] && [ "$1" != "$2" ] && ! printf '%s\n' "$3" | grep -qxF "$1"
-}
-
-# Succeeds when each connection of each sshd in the chain of this process ends at the cable's address and starts on the
-# cable, and when no other SSH session of the machine comes from outside of it.
-ssh_only_on_cable() {
-  local cable access own pid ends here_address peer
-  cable="$(option CABLE_ADDRESS)"
-  access="$(option CABLE_ACCESS)"
-  [ "$access" = on ] || return 1
-  cable_has_address || return 1
-  own="$(ifconfig -a | awk '$1 == "inet" { print $2 }')" || return 1
-  for pid in "$@"; do
-    ends="$(lsof -nP -a -p "$pid" -iTCP -Fn | connection_ends)" || ends=""
-    [ -n "$ends" ] || return 1
-    while read -r here_address peer; do
-      [ "$here_address" = "$cable" ] && from_the_cable "$peer" "$cable" "$own" || return 1
-    done <<<"$ends"
-  done
-  ends="$(lsof -nP -a -c sshd -iTCP -sTCP:ESTABLISHED -Fn | connection_ends)" || ends=""
-  while read -r here_address peer; do
-    [ -n "$peer" ] || continue
-    from_the_cable "$peer" "$cable" "$own" || return 1
-  done <<<"$ends"
-}
-
-# The terminal of the person who typed the order: under sudo, the terminal of the process that ran sudo, because the
-# command itself may be on a terminal of its own.
-caller_tty() {
-  local sudo_pid pid="$$"
-  sudo_pid="$(process_chain | awk '$2 == "sudo" { print $1; exit }')"
-  if [ -n "$sudo_pid" ]; then pid="$(ps -o ppid= -p "$sudo_pid" | tr -d ' ')"; fi
-  ps -o tty= -p "$pid" | tr -d ' '
-}
-
-# Succeeds when the person is at the machine and nobody is connected to it. Screen Sharing, remote management, sshd and
-# the remote desktops that the machine is known to run are looked for; others (a VNC server of another name) are not.
-console_only() {
-  local tty owner console
-  if pgrep -x "$REMOTE_PROCESSES" >/dev/null; then return 1; fi
-  tty="$(caller_tty)"
-  case "$tty" in '' | '??') return 1 ;; *) ;; esac
-  tty_is_local "$tty" || return 1
-  owner="$(stat -f %Su "/dev/$tty")" || return 1
-  console="$(stat -f %Su /dev/console)" || return 1
-  [ -n "$console" ] && [ "$console" != root ] && [ "$owner" = "$console" ]
-}
-
-# Succeeds when the terminal has an entry in utmp (what who lists) and the entry has no remote host: a session from
-# mosh or from SSH leaves its host there, and an entry that cannot be read does not count as the console.
-tty_is_local() {
-  local entries
-  entries="$(who)" || return 1
-  printf '%s\n' "$entries" |
-    awk -v t="$1" '$2 == t { found = 1; if ($0 ~ /\(.*\)/) remote = 1 } END { exit !(found && !remote) }'
-}
-
-require_cable_origin() {
-  local sshds
-  sshds="$(ssh_ancestors)"
-  if [ -z "$sshds" ]; then
-    console_only || refuse_origin
-    return 0
-  fi
-  # shellcheck disable=SC2086 # the pids are words.
-  ssh_only_on_cable $sshds || refuse_origin
-}
-
 change_list() {
-  local list="$HANGAR_ETC/private-networks" kept="$HANGAR_ETC/private-networks.new"
+  local list="$COSMOS_ETC/private-networks" kept="$COSMOS_ETC/private-networks.new"
   if [ "$1" = add ]; then
     if [ -e "$list" ] && grep -qxF "$2" "$list"; then return 0; fi
     printf '%s\n' "$2" >>"$list"
@@ -560,22 +560,18 @@ change_list() {
 }
 
 cmd_network() {
-  local action="${1:-}" pair verb=remove route port
+  local action="${1:-}" pair verb=remove
   need_root
   case "$action" in
   private) require_cable_origin ;;
   public) ;;
-  *) die "usage: hangar network private|public" ;;
+  *) die "usage: cosmos network private|public" ;;
   esac
   hold_lock network || lock_refused "$?"
   pair="$("$here/network-entry.sh" current)" || die "cannot read the name or the router of the current network"
-  route="$(default_interface)"
-  port="$(option CABLE_PORT)"
-  [ "$action" = public ] || [ "$route" != "$port" ] ||
-    die "the cable's port cannot be a private network: the cable has its own door"
-  [ -e "$APPLIED" ] || die "the installation is not complete: run hangar apply first"
+  [ -e "$APPLIED" ] || die "the installation is not complete: run cosmos apply first"
   arm_countdown
-  mkdir -p "$HANGAR_ETC"
+  mkdir -p "$COSMOS_ETC"
   [ "$action" != private ] || verb=add
   change_list "$verb" "$pair"
   "$here/network-entry.sh" --wait
@@ -588,9 +584,12 @@ list) cmd_list ;;
 set) cmd_set "$@" ;;
 init) cmd_init "$@" ;;
 apply) cmd_apply "$@" ;;
+check) cmd_check ;;
 confirm) cmd_confirm ;;
 revert) cmd_revert ;;
 network) cmd_network "$@" ;;
+preview) cmd_preview "$@" ;;
+nebula) cmd_nebula "$@" ;;
 *)
   usage >&2
   exit 1
